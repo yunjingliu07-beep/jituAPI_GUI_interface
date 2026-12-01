@@ -1,6 +1,11 @@
 const UPSTREAM = 'https://www.jituapi.cn';
 const TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const LIMIT = 50 * 1024 * 1024;
+const VIDEO_REFERENCE_LIMIT = 5_000_000;
+const VIDEO_MODELS = new Set(['muse-video','muse-video-cdn']);
+const VIDEO_RATIO = new Set(['16:9','9:16']);
+const VIDEO_STATUSES = {queued:'queued',pending:'queued',running:'running',processing:'running',in_progress:'running',completed:'succeeded',succeeded:'succeeded',failed:'failed',cancelled:'failed',canceled:'failed',expired:'expired',unknown:'unknown'};
+const VIDEO_UNKNOWN = '即图尚未确认这次视频提交，费用可能仍处于预占状态。请在即图控制台核对，避免重复提交。';
 const enc = new TextEncoder();
 const now = () => Math.floor(Date.now() / 1000);
 const uid = () => crypto.randomUUID();
@@ -225,13 +230,16 @@ const ACTIVE_TASK_STATUSES = ['submitting','unknown','queued','running'];
 export const GENERATION_TIMEOUT_MESSAGE = '生图超时：即图 API 超过 20 分钟未返回结果，已停止查询，本次任务已结束。你可以重新生图，或在当前会话继续创作。';
 export async function expireTimedOutTasks(env,userId=null) {
  const time=now();
- return run(env.DB,`UPDATE tasks SET status='timed_out',error=?,updated_at=? WHERE status IN ('submitting','unknown','queued','running') AND created_at<=?${userId?' AND user_id=?':''}`,GENERATION_TIMEOUT_MESSAGE,time,time-GENERATION_TIMEOUT_SECONDS,...(userId?[userId]:[]));
+ return run(env.DB,`UPDATE tasks SET status='timed_out',error=?,updated_at=? WHERE mode<>'video' AND status IN ('submitting','unknown','queued','running') AND created_at<=?${userId?' AND user_id=?':''}`,GENERATION_TIMEOUT_MESSAGE,time,time-GENERATION_TIMEOUT_SECONDS,...(userId?[userId]:[]));
 }
 async function accountStorageLimit(env,user) {
  const state=await one(env.DB,'SELECT limit_bytes FROM account_storage WHERE user_id=?',user.id);
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.01.1',date:'2026-12-01',title:'新增视频生成',
+ changes:['支持 Muse Video 和 Muse Video CDN，可用提示词或一张参考图生成 4–10 秒横屏或竖屏视频。','视频可在会话内播放和下载。即图保留成片 24 小时，请及时下载。']
+},{
  version:'2026.11.18.1',date:'2026-11-18',title:'新增 GPT Image 2.6 Flare 与 Sunburst 模型',
  changes:['可在模型列表中选择 gpt-image-2.6-flare 和 gpt-image-2.6-sunburst；支持的尺寸、张数与实际价格以即图对应模型详情为准。']
 },{
@@ -357,7 +365,8 @@ export function imageInfo(bytes) {
 }
 async function checkFile(file, mask=false) {assert(file && typeof file.arrayBuffer==='function' && file.size>0,'请选择一张有效的图片。');assert(file.size<=20*1024*1024,'每张图片不能超过 20 MiB。',413);assert(TYPES.has(file.type) && (!mask||file.type==='image/png'),'参考图仅支持 PNG、JPG、WebP；遮罩必须是 PNG。');const content=await file.arrayBuffer();const info=imageInfo(content);assert(info.type===file.type,'图片格式与文件内容不匹配，请重新导出后上传。');return {info,hash:await sha(content)};}
 async function upstream(path,key,options={}) {
-  try {return await fetch(UPSTREAM+path,{...options,headers:{...options.headers,Authorization:`Bearer ${key}`},signal:options.signal||AbortSignal.timeout(90000)});} catch {throw new AppError('与生图服务的连接暂时中断。请求可能已被受理，请使用「恢复原提交」核对，避免重复扣费。',504);}
+  const video=path.startsWith('/v1/videos');
+  try {return await fetch(UPSTREAM+path,{...options,...(video?{redirect:'error'}:{}),headers:{...options.headers,Authorization:`Bearer ${key}`},signal:options.signal||AbortSignal.timeout(90000)});} catch {if(video)throw new AppError('暂时无法连接即图视频服务，请稍后查询原任务。',504);throw new AppError('与生图服务的连接暂时中断。请求可能已被受理，请使用「恢复原提交」核对，避免重复扣费。',504);}
 }
 // Error meanings transcribed from the user-provided 即图调用文档.html (2026-10-18).
 export const DOCUMENTED_HTTP_ERRORS = {
@@ -387,16 +396,24 @@ export function explainUpstreamError(data, httpStatus = null) {
 }
 function storedError(error) {return error?.details?JSON.stringify(error.details):error.message;}
 function readTaskError(raw) {if(!raw)return null;try{const d=JSON.parse(raw);if(d&&typeof d.reason==='string')return d;}catch{}return {reason:raw,code:null,httpStatus:null,upstreamMessage:null,matchedBy:null};}
-async function upstreamJSON(response) {
-  let data;try {data=await response.json();} catch {throw new AppError('生图服务暂时没有返回可读取的结果，请稍后再次查询。',502);}
-  if(!response.ok){const details=explainUpstreamError(data,response.status);throw new AppError(details.reason,response.status===401?422:response.status,details);}
+function videoError(data,status=null) {
+ const details=explainUpstreamError(data,status);
+ if(status===400 || status===413 || status===415)details.reason='视频参数或参考图不符合要求。请检查时长、比例和图片格式。';
+ else if(status===409)details.reason='请在即图核对原视频提交及费用状态。';
+ else if(status===429 || status>=500)details.reason='即图视频服务暂时无法确认结果，请稍后核对原任务。';
+ else if(!status)details.reason='即图返回视频生成失败。';
+ return details;
+}
+async function upstreamJSON(response,video=false) {
+  let data;try {data=await response.json();} catch {throw new AppError(video?'即图视频服务未返回可读取的结果，请稍后核对。':'生图服务暂时没有返回可读取的结果，请稍后再次查询。',502);}
+  if(!response.ok){const details=(video?videoError:explainUpstreamError)(data,response.status);throw new AppError(details.reason,response.status===401?422:response.status,details);}
   return data;
 }
 function cleanSettings(raw) {
   if(raw==null)return null;
   assert(raw&&typeof raw==='object'&&!Array.isArray(raw),'创作设置格式不正确。');
   const settings={};
-  for(const key of ['ratio','customRatioWidth','customRatioHeight','resolution','model','count','mode']) {
+  for(const key of ['ratio','customRatioWidth','customRatioHeight','resolution','model','count','mode','videoModel','videoRatio','videoSeconds']) {
     if(raw[key]!=null){assert(['string','number'].includes(typeof raw[key])&&String(raw[key]).length<=150,'创作设置格式不正确。');settings[key]=raw[key];}
   }
   return JSON.stringify(settings);
@@ -446,11 +463,102 @@ async function downloadReference(env,user,id,index) {
   const object=await env.BUCKET.get(reference.key);assert(object,'这张原参考图暂时无法读取，请重新上传或稍后重试。',404);
   return new Response(object.body,{headers:{'Content-Type':reference.type,'Content-Length':String(reference.size),'Content-Disposition':`attachment; filename="reference-${index+1}.${reference.type==='image/jpeg'?'jpg':reference.type.split('/')[1]}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
 }
-async function createTask(req,env,user) {
+function videoStatus(raw,fallback=null) {
+ return typeof raw==='string'&&Object.hasOwn(VIDEO_STATUSES,raw)?VIDEO_STATUSES[raw]:fallback;
+}
+function videoReferenceInfo(bytes,info) {
+ const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+ let {width,height}=info,animated=false;
+ if(info.type==='image/png'){
+  for(let offset=8;offset+8<=bytes.length;){
+   const length=view.getUint32(offset),kind=view.getUint32(offset+4);
+   if(kind===0x6163544c){animated=true;break;} // acTL
+   if(kind===0x49444154)break; // IDAT
+   offset+=length+12;
+  }
+ }else if(info.type==='image/webp'){
+  for(let offset=12;offset+8<=bytes.length;){
+   const size=view.getUint32(offset+4,true),start=offset+8;
+   if(start+size>bytes.length)break;
+   const kind=view.getUint32(offset);
+   if(kind===0x56503858 && size>=10){ // VP8X
+    animated=!!(bytes[start]&2);
+    width=1+bytes[start+4]+256*bytes[start+5]+65536*bytes[start+6];
+    height=1+bytes[start+7]+256*bytes[start+8]+65536*bytes[start+9];
+    break;
+   }
+   if(kind===0x56503820 && size>=10){ // VP8
+    width=view.getUint16(start+6,true)&0x3fff;
+    height=view.getUint16(start+8,true)&0x3fff;
+    break;
+   }
+   if(kind===0x5650384c && size>=5){ // VP8L
+    const dimensions=view.getUint32(start+1,true);
+    width=1+(dimensions&0x3fff);
+    height=1+((dimensions>>>14)&0x3fff);
+    break;
+   }
+   offset=start+size+(size%2);
+  }
+ }
+ assert(!animated,'视频参考图必须是静态单帧图片。');
+ assert(width>=64&&height>=64&&width<=4096&&height<=4096&&width*height<=4194304,'视频参考图边长须为 64–4096 像素，总像素不能超过 4194304。');
+}
+async function readVideoInput(req) {
+ let input,file;
+ if((req.headers.get('content-type')||'').startsWith('multipart/form-data')){
+  const max=VIDEO_REFERENCE_LIMIT+65_536;
+  assert(Number(req.headers.get('content-length')||0)<=max,'视频参考图不能超过 5 MB。',413);
+  let form;
+  try{form=await new Response(limitedBody(req.body,max),{headers:{'Content-Type':req.headers.get('content-type')}}).formData();}
+  catch(e){if(e instanceof AppError)throw e;throw new AppError('参考图上传不完整，请重新选择。');}
+  assert(form.getAll('image').length===1&&!form.has('mask')&&!form.has('image[]'),'视频只支持上传一张参考图。');
+  file=form.get('image');
+  input=Object.fromEntries(form);
+  try{input.uiSettings=JSON.parse(input.uiSettings||'null');}catch{throw new AppError('创作设置无法读取。');}
+ }else input=await bodyJSON(req,65_536);
+ assert(input&&typeof input==='object'&&VIDEO_MODELS.has(input.model),'请选择支持的视频模型。');
+ assert(typeof input.prompt==='string'&&input.prompt.trim()&&input.prompt.length<=10000,'请描述你想生成的视频，最多 10000 个字符。');
+ assert(typeof input.seconds==='string'&&/^(?:[4-9]|10)$/.test(input.seconds),'视频时长须为 4–10 秒的整数。');
+ const ratio=input.aspect_ratio??'16:9';
+ assert(VIDEO_RATIO.has(ratio),'视频比例请选择 16:9 或 9:16。');
+ const p={mode:'video',prompt:input.prompt.trim(),model:input.model,size:ratio,n:1};
+ const uiSettings=cleanSettings({...input.uiSettings,mode:'video',videoModel:p.model,videoRatio:ratio,videoSeconds:Number(input.seconds)});
+ const payload={model:p.model,prompt:p.prompt,seconds:input.seconds,aspect_ratio:ratio};
+ let referenceURL=null;
+ const referenceInputs=[],fingerprints=[input.seconds];
+ if(input.input_reference!=null&&input.input_reference!==''){
+  assert(!file&&typeof input.input_reference==='string'&&input.input_reference.length<=2048,'请输入一个 HTTPS 图片直链，或上传一张参考图。');
+  let url;try{url=new URL(input.input_reference);}catch{}
+  assert(url?.protocol==='https:'&&!url.port&&!url.username&&!url.password,'参考图直链必须使用 HTTPS 和 443 端口。');
+  referenceURL=url.href;
+  payload.input_reference=referenceURL;
+  fingerprints.push(referenceURL);
+ }else if(file!=null){
+  assert(typeof file.arrayBuffer==='function'&&file.size>0&&TYPES.has(file.type),'视频参考图仅支持 PNG、JPG 或 WebP。');
+  assert(file.size<=VIDEO_REFERENCE_LIMIT,'视频参考图不能超过 5 MB。',413);
+  const bytes=new Uint8Array(await file.arrayBuffer()),info=imageInfo(bytes);
+  assert(info.type===file.type,'图片格式与文件内容不匹配，请重新导出后上传。');
+  videoReferenceInfo(bytes,info);
+  const hash=await sha(bytes);
+  referenceInputs.push({file,kind:'image',hash});
+  fingerprints.push(hash);
+  let base64='';
+  // Encode in multiples of three to avoid padding anywhere except the end.
+  for(let offset=0;offset<bytes.length;offset+=24_576)base64+=btoa(String.fromCharCode(...bytes.subarray(offset,offset+24_576)));
+  payload.input_reference=`data:${info.type};base64,${base64}`;
+ }
+ const taskSettings=referenceURL?JSON.stringify({...JSON.parse(uiSettings),videoReferenceURL:referenceURL}):uiSettings;
+ return {p,conversationId:input.conversationId,uiSettings,taskSettings,forward:JSON.stringify(payload),fingerprints,referenceInputs};
+}
+async function createTask(req,env,user,video=false) {
   const {key,profileId}=await requestKey(req,env,user), idem=req.headers.get('idempotency-key');assert(/^[a-f0-9-]{36}$/.test(idem||''),'提交标记无效，请刷新页面。');
   assert(Number(req.headers.get('content-length')||0)<=LIMIT,'上传总大小不能超过 50 MiB。',413);
-  let p, forward, headers={}, fingerprints=[],conversationId=null,uiSettings=null,referenceInputs=[];
-  if((req.headers.get('content-type')||'').startsWith('multipart/form-data')) {
+  let p, forward, headers={}, fingerprints=[],conversationId=null,uiSettings=null,taskSettings=null,referenceInputs=[];
+  if(video){
+   ({p,forward,fingerprints,conversationId,uiSettings,taskSettings,referenceInputs}=await readVideoInput(req));
+   headers['Content-Type']='application/json';
+  }else if((req.headers.get('content-type')||'').startsWith('multipart/form-data')) {
     let form;try {form=await new Response(limitedBody(req.body,LIMIT),{headers:{'Content-Type':req.headers.get('content-type')}}).formData();} catch(e) {if(e instanceof AppError)throw e;throw new AppError('图片上传不完整，请重新选择图片。');}
     p=validateParams(Object.fromEntries(['mode','model','prompt','n','size'].map(k=>[k,form.get(k)])));
     conversationId=form.get('conversationId');try{uiSettings=cleanSettings(JSON.parse(form.get('uiSettings')||'null'));}catch(e){if(e instanceof AppError)throw e;throw new AppError('创作设置无法读取。');}
@@ -462,9 +570,11 @@ async function createTask(req,env,user) {
     else assert(!mask,'图生图模式请不要上传遮罩。');
     forward=new FormData();for(const k of ['model','prompt','n','size'])forward.set(k,String(p[k]));forward.set('async','true');for(let i=0;i<files.length;i++)forward.append(files.length===1?'image':'image[]',files[i],`reference-${i}.${files[i].type.split('/')[1]}`);if(mask)forward.set('mask',mask,'mask.png');
   } else {const input=await bodyJSON(req,20000);p=validateParams(input);conversationId=input.conversationId;uiSettings=cleanSettings(input.uiSettings);assert(p.mode==='text','图生图请通过上传窗口选择参考图片。');forward=JSON.stringify({model:p.model,prompt:p.prompt,n:p.n,size:p.size,async:true});headers['Content-Type']='application/json';}
+  taskSettings??=uiSettings;
+  const reusable=task=>task.upstream_id||['succeeded','failed','expired','timed_out'].includes(task.status)||video&&task.status==='unknown';
   const fingerprint=await sha(JSON.stringify([p.mode,p.model,p.prompt,p.n,p.size,fingerprints,await sha(key),...(conversationId?[conversationId]:[])]));
   const existing=await one(env.DB,'SELECT * FROM tasks WHERE user_id=? AND idempotency_key=?',user.id,idem);
-  if(existing){assert(existing.fingerprint===fingerprint,'恢复原提交时，请保持原来的文字、参数和图片不变。',409);if(existing.upstream_id || ['succeeded','failed','expired','timed_out'].includes(existing.status))return json({task:publicTask(existing)});}
+  if(existing){assert(existing.fingerprint===fingerprint,'恢复原提交时，请保持原来的文字、参数和图片不变。',409);if(reusable(existing))return json({task:publicTask(existing)});}
   await rate(env.DB,`generate:${user.id}`,20,60);
   let task;
   await withStorageLock(env,user,async check=>{
@@ -475,7 +585,7 @@ async function createTask(req,env,user) {
    if(target){const c=await one(env.DB,'SELECT user_id,deleted_at FROM conversations WHERE id=?',target);assert(!c||(c.user_id===user.id&&!c.deleted_at),'找不到这个生图会话。',404);const legacy=await one(env.DB,'SELECT user_id FROM tasks WHERE id=? AND conversation_id IS NULL',target);assert(!legacy||legacy.user_id===user.id,'找不到这个生图会话。',404);}
    const chat=await one(env.DB,'SELECT title,settings FROM conversations WHERE id=? AND user_id=?',target,user.id);
    const legacy=chat?null:await one(env.DB,'SELECT prompt FROM tasks WHERE id=? AND user_id=? AND conversation_id IS NULL',target,user.id);
-   let reserve=current?0:4096+textBytes(p.prompt)+textBytes(p.model)+textBytes(p.size)+textBytes(uiSettings);
+   let reserve=current?0:4096+textBytes(p.prompt)+textBytes(p.model)+textBytes(p.size)+textBytes(taskSettings);
    if(!current)reserve+=chat?Math.max(0,textBytes(uiSettings||chat.settings)-textBytes(chat.settings)):512+textBytes((legacy?.prompt||p.prompt).slice(0,60))+textBytes(uiSettings);
    if(referenceInputs.length&&(!current||!taskReferences(current).length||current.references_ready===0)){
     const refs=referenceManifest(user.id,taskId,referenceInputs),oldRefs=current?taskReferences(current):[];
@@ -484,46 +594,65 @@ async function createTask(req,env,user) {
    await enforceStorage(env,user,target,reserve,check);
    if(!current){
     conversationId=await ensureConversation(env.DB,user,target,p.prompt,uiSettings);
-    await run(env.DB,'INSERT INTO tasks (id,user_id,idempotency_key,fingerprint,mode,prompt,model,size,count,status,created_at,updated_at,conversation_id,ui_settings,api_profile_id,api_key_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',taskId,user.id,idem,fingerprint,p.mode,p.prompt,p.model,p.size,p.n,'submitting',now(),now(),conversationId,uiSettings,profileId,await sha(key));
+    await run(env.DB,'INSERT INTO tasks (id,user_id,idempotency_key,fingerprint,mode,prompt,model,size,count,status,created_at,updated_at,conversation_id,ui_settings,api_profile_id,api_key_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',taskId,user.id,idem,fingerprint,p.mode,p.prompt,p.model,p.size,p.n,'submitting',now(),now(),conversationId,taskSettings,profileId,await sha(key));
     await run(env.DB,'UPDATE conversations SET settings=COALESCE(?,settings),updated_at=? WHERE id=? AND user_id=?',uiSettings,now(),conversationId,user.id);
     task=await one(env.DB,'SELECT * FROM tasks WHERE id=?',taskId);
    }
-   if(task.upstream_id||['succeeded','failed','expired','timed_out'].includes(task.status))return;
-   try{await saveTaskReferences(env,user,task,referenceInputs);await check();await enforceStorage(env,user,task.conversation_id||task.id,0,check);}catch(e){await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out'`,'unknown',storedError(e),now(),task.id);throw e;}
+   if(reusable(task))return;
+   try{
+    await saveTaskReferences(env,user,task,referenceInputs);
+    await check();
+    await enforceStorage(env,user,task.conversation_id||task.id,0,check);
+   }catch(e){
+    const statusFilter=video?"status='submitting'":"status<>'timed_out'";
+    await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=? WHERE id=? AND ${statusFilter}`,video?'submitting':'unknown',storedError(e),now(),task.id);
+    throw e;
+   }
   });
-  if(task.upstream_id||['succeeded','failed','expired','timed_out'].includes(task.status))return json({task:publicTask(task)});
+  if(reusable(task))return json({task:publicTask(task)});
   await expireTimedOutTasks(env,user.id);
   task=await visibleTask(env,user,task.id);
   if(task.status==='timed_out')return json({task:publicTask(task)});
+  if(video){
+   // The same local submission can only make one paid upstream request.
+   const claimed=await one(env.DB,`UPDATE tasks SET status='unknown',error=?,updated_at=? WHERE id=? AND status='submitting' RETURNING id`,VIDEO_UNKNOWN,now(),task.id);
+   if(!claimed)return json({task:publicTask(await visibleTask(env,user,task.id))});
+  }
   const activityId=uid(),startedAt=now();
   await run(env.DB,"INSERT INTO api_activity(id,task_id,user_id,email,started_at,source,mode,model,requested_count,outcome,task_status,updated_at) VALUES (?,?,?,?,?,'live',?,?,?,'pending',?,?)",activityId,task.id,user.id,user.email,startedAt,p.mode,p.model,p.n,task.status,startedAt);
   let data,responseStatus=null;
   try{
-   const response=await upstream(p.mode==='text'?'/v1/images/generations':'/v1/images/edits',key,{method:'POST',headers:{...headers,'Idempotency-Key':idem},body:forward,signal:AbortSignal.timeout(Math.max(1,Math.min(90000,(task.created_at+GENERATION_TIMEOUT_SECONDS)*1000-Date.now())))});
-   responseStatus=response.status;data=await upstreamJSON(response);
-   const id=data.id??data.jitu?.request_id;assert(id!=null&&/^[a-zA-Z0-9_-]{1,150}$/.test(String(id)),'生图服务未返回有效任务编号，请保留原提交并稍后核对。',502);
-   const acceptedStatus=data.data?'succeeded':['queued','running','succeeded','failed','expired'].includes(data.status)?data.status:'queued';
+   const endpoint=video?'/v1/videos':p.mode==='text'?'/v1/images/generations':'/v1/images/edits';
+   const timeLeft=video?90000:(task.created_at+GENERATION_TIMEOUT_SECONDS)*1000-Date.now();
+   const response=await upstream(endpoint,key,{method:'POST',headers:{...headers,'Idempotency-Key':idem},body:forward,signal:AbortSignal.timeout(Math.max(1,Math.min(90000,timeLeft)))});
+   responseStatus=response.status;data=await upstreamJSON(response,video);
+   const id=data.id??data.jitu?.request_id;assert(id!=null&&/^[a-zA-Z0-9_-]{1,150}$/.test(String(id)),video?VIDEO_UNKNOWN:'生图服务未返回有效任务编号，请保留原提交并稍后核对。',502);
+   const acceptedStatus=video?videoStatus(data.status,'queued'):data.data?'succeeded':['queued','running','succeeded','failed','expired'].includes(data.status)?data.status:'queued';
    await run(env.DB,"UPDATE api_activity SET outcome='accepted',http_status=?,responded_at=?,upstream_id=?,task_status=COALESCE((SELECT status FROM tasks WHERE id=api_activity.task_id),?),updated_at=? WHERE id=?",responseStatus,now(),String(id),acceptedStatus,now(),activityId);
   }
-  catch(e){await expireTimedOutTasks(env,user.id);const latest=await visibleTask(env,user,task.id);if(latest.status==='timed_out')return json({task:publicTask(latest)});const ambiguous=!responseStatus||e.status>=500||responseStatus===429||(responseStatus>=200&&responseStatus<300);
+  catch(e){await expireTimedOutTasks(env,user.id);const latest=await visibleTask(env,user,task.id);if(latest.status==='timed_out')return json({task:publicTask(latest)});const ambiguous=!responseStatus||e.status>=500||responseStatus===429||video&&responseStatus===409||(responseStatus>=200&&responseStatus<300);
    await run(env.DB,'UPDATE api_activity SET outcome=?,http_status=?,responded_at=?,updated_at=? WHERE id=?',ambiguous?'unknown':'rejected',responseStatus,now(),now(),activityId);
-   await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out'`,ambiguous?'unknown':'failed',storedError(e),now(),task.id);throw e;
+   await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out'`,ambiguous?'unknown':'failed',video&&ambiguous?VIDEO_UNKNOWN:storedError(e),now(),task.id);
+   if(video&&ambiguous)return json({task:publicTask(await visibleTask(env,user,task.id))},202);
+   throw e;
   }
   await expireTimedOutTasks(env,user.id);
   if((await visibleTask(env,user,task.id)).status==='timed_out')return json({task:publicTask(await visibleTask(env,user,task.id))});
   const upstreamID=data.id??data.jitu?.request_id;assert(upstreamID!=null,'生图服务未返回任务编号，请保留原提交并稍后核对。',502);
   assert(/^[a-zA-Z0-9_-]{1,150}$/.test(String(upstreamID)),'生图服务返回的任务编号无法识别，请联系支持核对。',502);
-  const status=data.data?'succeeded':['queued','running','succeeded','failed','expired'].includes(data.status)?data.status:'queued';
-  const error=status==='failed'?JSON.stringify(explainUpstreamError(data)):null;
+  const status=video?videoStatus(data.status,'queued'):data.data?'succeeded':['queued','running','succeeded','failed','expired'].includes(data.status)?data.status:'queued';
+  const error=status==='failed'?JSON.stringify((video?videoError:explainUpstreamError)(data)):video&&status==='unknown'?VIDEO_UNKNOWN:null;
   await run(env.DB,`UPDATE tasks SET upstream_id=?,status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out'`,String(upstreamID),status,error,now(),task.id);
   let saved=await visibleTask(env,user,task.id);
+  if(video)return json({task:publicTask(saved)},202);
   if(saved.status==='succeeded'&&data.data)saved=await archiveTaskResult(env,user,saved,data);
   return json({task:publicTask(saved),result:saved.status==='succeeded'&&data.data?(saved.results_ready?savedResult(saved):data):undefined},202);
 }
-export function publicTask(t) {if(ACTIVE_TASK_STATUSES.includes(t.status)&&t.created_at+GENERATION_TIMEOUT_SECONDS<=now())t={...t,status:'timed_out',error:GENERATION_TIMEOUT_MESSAGE};const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:t.created_at+43200<now()&&t.status==='succeeded'&&!taskResults(t).some(f=>f.ready)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
+export function publicTask(t) {if(t.mode!=='video'&&ACTIVE_TASK_STATUSES.includes(t.status)&&t.created_at+GENERATION_TIMEOUT_SECONDS<=now())t={...t,status:'timed_out',error:GENERATION_TIMEOUT_MESSAGE};const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:t.mode!=='video'&&t.created_at+43200<now()&&t.status==='succeeded'&&!taskResults(t).some(f=>f.ready)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
 async function taskResult(env,user,id,req) {
   await expireTimedOutTasks(env,user.id);
   const task=await visibleTask(env,user,id);
+  if(task.mode==='video')return await videoTaskResult(env,user,task,req);
   if(task.results_ready)return {task:publicTask(task),result:savedResult(task)};
   const partial=taskResults(task).some(f=>f.ready);
   if(partial&&!req.headers.get('x-api-profile')&&!req.headers.get('x-jitu-key'))return {task:publicTask(task),result:savedResult(task)};
@@ -543,6 +672,48 @@ async function taskResult(env,user,id,req) {
   let saved=await visibleTask(env,user,id);
   if(saved.status==='succeeded'&&!saved.results_ready&&data.status==='succeeded')saved=await archiveTaskResult(env,user,saved,data.result);
   return {task:publicTask(saved),result:saved.status==='succeeded'?(saved.results_ready?savedResult(saved):data.result||savedResult(saved)):undefined};
+}
+async function videoTaskResult(env,user,task,req) {
+ if(!task.upstream_id||!ACTIVE_TASK_STATUSES.includes(task.status))return {task:publicTask(task)};
+ const key=await taskKey(req,env,user,task);
+ const data=await upstreamJSON(await upstream(`/v1/videos/${encodeURIComponent(task.upstream_id)}`,key),true);
+ const status=videoStatus(data.status);
+ assert(status,'暂时无法识别视频生成状态，请稍后再查询。',502);
+ const error=status==='failed'?JSON.stringify(videoError(data)):status==='unknown'?VIDEO_UNKNOWN:null;
+ await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=?,charged=COALESCE(?,charged),balance=COALESCE(?,balance)
+   WHERE id=? AND status IN ('queued','running','unknown') AND NOT(status='running' AND ?='queued')`,
+  status,error,now(),data.charged??data.jitu?.charged??null,data.balance??data.jitu?.balance??null,task.id,status);
+ return {task:publicTask(await visibleTask(env,user,task.id))};
+}
+async function downloadVideo(env,user,id,req) {
+ const task=await visibleTask(env,user,id);
+ assert(task.mode==='video','找不到这条视频。',404);
+ assert(task.status!=='expired','即图的视频文件已过期。',410);
+ assert(task.status==='succeeded'&&task.upstream_id,'视频还没有生成完成。',409);
+ const key=await taskKey(req,env,user,task),range=req.headers.get('range');
+ const response=await upstream(`/v1/videos/${encodeURIComponent(task.upstream_id)}/content`,key,{
+  headers:range?{Range:range}:{}
+ });
+ const headers=new Headers({'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
+ for(const name of ['Accept-Ranges','Content-Range'])if(response.headers.has(name))headers.set(name,response.headers.get(name));
+ if(response.status===416){await response.body?.cancel();return new Response(null,{status:416,headers});}
+ if(response.status===410||response.status===404&&task.updated_at+86400<=now()){
+  await response.body?.cancel();
+  await run(env.DB,"UPDATE tasks SET status='expired',updated_at=? WHERE id=? AND status='succeeded'",now(),task.id);
+  throw new AppError('即图的视频文件已过期。',410);
+ }
+ if(!response.ok)await upstreamJSON(response,true);
+ const type=response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+ if(type&&!['video/mp4','video/webm','video/quicktime','application/octet-stream'].includes(type)){
+  await response.body?.cancel();
+  throw new AppError('即图未返回可播放的视频文件，请稍后重试。',502);
+ }
+ const ext=type==='video/webm'?'webm':type==='video/quicktime'?'mov':'mp4';
+ const attachment=new URL(req.url).searchParams.has('download');
+ headers.set('Content-Type',type?.startsWith('video/')?type:'video/mp4');
+ headers.set('Content-Disposition',`${attachment?'attachment':'inline'}; filename="image-meow-${task.id}.${ext}"`);
+ if(response.headers.has('content-length')&&!response.headers.has('content-encoding'))headers.set('Content-Length',response.headers.get('content-length'));
+ return new Response(response.body,{status:response.status,headers});
 }
 export function safeImageURL(raw) {
   let u;try{u=new URL(raw);}catch{throw new AppError('图片下载地址无法读取。',502);}
@@ -608,7 +779,7 @@ function imageResponse(bytes,type,id,index){
 }
 async function downloadImage(env,user,id,index,req) {
  assert(Number.isInteger(index)&&index>=0&&index<16,'图片序号无效。');
- let task=await visibleTask(env,user,id),stored=await storedImage(env,user,task,index);if(stored)return stored;
+ let task=await visibleTask(env,user,id);assert(task.mode!=='video','这条创作结果是视频。',404);let stored=await storedImage(env,user,task,index);if(stored)return stored;
  const result=await taskResult(env,user,id,req);assert(result.task.status==='succeeded','图片还没有生成完成或未保存的结果已过期。',409);
  task=await visibleTask(env,user,id);stored=await storedImage(env,user,task,index);if(stored)return stored;
  const item=result.result?.data?.[index];assert(item&&(item.b64_json||item.url),'这张图片尚未保存，供应商结果也可能已过期。',404);
@@ -620,9 +791,9 @@ export async function syncPendingResults(env,limit=10) {
  const rows=await env.DB.prepare(`SELECT t.id,t.user_id,u.email,
   (SELECT p.id FROM api_profiles p WHERE p.user_id=t.user_id AND (p.id=t.api_profile_id OR p.key_hash=t.api_key_hash) ORDER BY p.created_at LIMIT 1) AS profile_id
   FROM tasks t JOIN users u ON u.id=t.user_id LEFT JOIN conversations c ON c.id=COALESCE(t.conversation_id,t.id)
-  WHERE t.status IN ('queued','running','succeeded') AND t.results_ready=0 AND t.created_at>? AND t.updated_at<=? AND c.deleted_at IS NULL
+  WHERE ((t.mode<>'video' AND t.status IN ('queued','running','succeeded') AND t.results_ready=0 AND t.created_at>?) OR (t.mode='video' AND t.status IN ('queued','running','unknown') AND t.upstream_id IS NOT NULL AND t.created_at>?)) AND t.updated_at<=? AND c.deleted_at IS NULL
   AND EXISTS(SELECT 1 FROM api_profiles p WHERE p.user_id=t.user_id AND (p.id=t.api_profile_id OR p.key_hash=t.api_key_hash))
-  ORDER BY t.updated_at,t.id LIMIT ?`).bind(now()-43200,now()-5,limit).all();
+  ORDER BY t.updated_at,t.id LIMIT ?`).bind(now()-43200,now()-86400,now()-5,limit).all();
  for(const row of rows.results){
   if(env.RESULTS_STOPPED)break;
   try{await taskResult(env,{id:row.user_id,email:row.email},row.id,new Request('https://internal.invalid/api/tasks/'+row.id,{headers:{'x-api-profile':row.profile_id}}));}catch{}
@@ -642,7 +813,7 @@ export function createHandler(assets) {
         if(path.startsWith('/api/'))return json({error:'网站正在迁移至新服务器，暂时无法登录或提交生图，请稍后刷新。'},503,headers);
         return new Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>image meow · 网站迁移中</title><link rel="icon" type="image/png" sizes="150x151" href="/site-icon.png?v=paw-20261020"><link rel="shortcut icon" type="image/x-icon" href="/favicon.ico?v=paw-20261020"><link rel="apple-touch-icon" href="/site-icon.png?v=paw-20261020"><body><main><h1>网站迁移中</h1><p>正在将服务迁移至新服务器，暂时无法登录或提交生图，请稍后刷新。</p><p>已有账号和历史记录会一并迁移。</p></main></body></html>',{status:503,headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});
       }
-      if(!path.startsWith('/api/')){const asset=assets[path==='/'?'/index.html':path];if(!asset)return new Response('页面不存在',{status:404});return new Response(asset.content,{headers:{'Content-Type':asset.type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://chatgpt.com https://*.chatgpt.com"}});}
+      if(!path.startsWith('/api/')){const asset=assets[path==='/'?'/index.html':path];if(!asset)return new Response('页面不存在',{status:404});return new Response(asset.content,{headers:{'Content-Type':asset.type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://chatgpt.com https://*.chatgpt.com"}});}
       assert(env.DB,'网站数据库尚未就绪，请联系站长完成部署。',503);
       if(!['GET','HEAD'].includes(req.method)) {assert(req.headers.get('origin')===new URL(req.url).origin,'页面已过期，请从本站重新打开后操作。',403);}
       const ip=req.headers.get('cf-connecting-ip')||'unknown';
@@ -742,6 +913,10 @@ export function createHandler(assets) {
       });
       if(path==='/api/tasks' && req.method==='GET'){const records=await env.DB.prepare('SELECT t.* FROM tasks t LEFT JOIN conversations c ON c.id=COALESCE(t.conversation_id,t.id) WHERE t.user_id=? AND c.deleted_at IS NULL ORDER BY t.created_at DESC,t.rowid DESC LIMIT 500').bind(user.id).all();return json({tasks:records.results.map(publicTask)});}
       if(path==='/api/tasks' && req.method==='POST')return await createTask(req,env,user);
+      if(path==='/api/tasks/videos' && req.method==='POST')return await createTask(req,env,user,true);
+      const videoMatch=path.match(/^\/api\/tasks\/([a-f0-9-]{36})\/video$/);
+      if(videoMatch&&req.method==='GET'){await rate(env.DB,`video-content:${user.id}`,180,60);return await downloadVideo(env,user,videoMatch[1],req);}
+
       const referenceMatch=path.match(/^\/api\/tasks\/([a-f0-9-]{36})\/references\/(\d+)$/);
       if(referenceMatch&&req.method==='GET') {await rate(env.DB,`reference:${user.id}`,120,60);return await downloadReference(env,user,referenceMatch[1],Number(referenceMatch[2]));}
       const match=path.match(/^\/api\/tasks\/([a-f0-9-]{36})(?:\/images\/(\d+))?$/);

@@ -37,7 +37,7 @@ export function mountActivity({api,getUser,getEpoch,openDialog}){
    }else{
     cell(row,item.email);const date=cell(row,time(item.startedAt));
     if(item.source==='historical'){const note=document.createElement('small');note.textContent='历史任务创建时间';date.append(note);}
-    cell(row,item.model+' / '+({text:'文生图',edit:'图生图',mask:'局部编辑'}[item.mode]||item.mode));cell(row,item.requestedCount);
+    cell(row,item.model+' / '+({text:'文生图',edit:'图生图',mask:'局部编辑',video:'视频生成'}[item.mode]||item.mode));cell(row,item.requestedCount);
     const result=cell(row,(outcomes[item.outcome]||item.outcome)+(item.httpStatus?' · HTTP '+item.httpStatus:''));
     if(item.respondedAt){const note=document.createElement('small');note.textContent='响应 '+time(item.respondedAt);result.append(note);}
     cell(row,statuses[item.taskStatus]||item.taskStatus);

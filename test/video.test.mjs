@@ -1,0 +1,153 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {createHandler,sha,syncPendingResults} from '../worker/core.js';
+import {localDB} from '../scripts/d1-local.mjs';
+import {mockBucket,PNG} from './fixtures.mjs';
+
+const origin='https://studio.example';
+const key='sk-jitu-video-test-original';
+const videoInput={model:'muse-video',prompt:'A toy train rolls by',seconds:'4'};
+const createPath='/api/tasks/videos';
+
+async function setup(t,upstream) {
+ const db=localDB(),bucket=mockBucket(),handler=createHandler({});
+ const env={DB:db,BUCKET:bucket,API_VAULT_KEY:'a'.repeat(64)};
+ const userId=crypto.randomUUID(),token='c'.repeat(64);
+ db.raw.prepare('INSERT INTO users(id,email,created_at) VALUES(?,?,1)').run(userId,'video@example.com');
+ db.raw.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').run(await sha(token),userId,Math.floor(Date.now()/1000)+86400);
+ const fetch=globalThis.fetch;
+ globalThis.fetch=async(url,opts)=>upstream(String(url),opts);
+ t.after(()=>{globalThis.fetch=fetch;db.raw.close();});
+ const request=(path,{body,headers={},cookie='__Host-jitu='+token}={})=>{
+  const multipart=body instanceof FormData;
+  return handler.fetch(new Request(origin+path,{method:body?'POST':'GET',
+   headers:{origin,cookie,...(body&&!multipart?{'Content-Type':'application/json'}:{}),...headers},
+   body:body?(multipart?body:JSON.stringify(body)):undefined}),env,{});
+ };
+ const create=(body=videoInput,{idem=crypto.randomUUID(),profileId}={})=>
+  request(createPath,{body,headers:{'Idempotency-Key':idem,...(profileId?{'X-API-Profile':profileId}:{'X-Jitu-Key':key})}});
+ const saveProfile=async(profileKey=key)=>{
+  const res=await request('/api/api-profiles',{body:{name:'Video API',key:profileKey}});
+  assert.equal(res.status,201);
+  return (await res.json()).profile.id;
+ };
+ return {create,request,saveProfile,db,env,bucket};
+}
+
+test('video uses the original key, continues after the image timeout and streams private Range responses',async t=>{
+ const mediaPath='/api/tasks/';
+ let contentExpired=false,checks=0,submittedId;
+ const app=await setup(t,(url,opts)=>{
+  assert.equal(opts.headers.Authorization,'Bearer '+key);
+  assert.equal(opts.redirect,'error');
+  if(url.endsWith('/v1/videos')){
+   assert.equal(opts.method,'POST');
+   assert.equal(opts.headers['Idempotency-Key'],submittedId);
+   assert.deepEqual(JSON.parse(opts.body),{...videoInput,aspect_ratio:'16:9'});
+   return Response.json({id:'video-123'},{status:202});
+  }
+  if(url.endsWith('/v1/videos/video-123')){
+   checks++;
+   return Response.json({status:checks===1?'processing':'completed',charged:0.12});
+  }
+  assert(url.endsWith('/v1/videos/video-123/content'));
+  if(contentExpired)return new Response(null,{status:410});
+  if(opts.headers.Range){
+   assert.equal(opts.headers.Range,'bytes=0-3');
+   return new Response('abcd',{status:206,headers:{'Content-Type':'video/mp4','Content-Length':'4','Accept-Ranges':'bytes','Content-Range':'bytes 0-3/8'}});
+  }
+  return new Response('abcdefgh',{headers:{'Content-Type':'application/octet-stream','Content-Length':'8'}});
+ });
+ const profileId=await app.saveProfile(),otherProfile=await app.saveProfile('sk-jitu-video-test-different');
+ submittedId=crypto.randomUUID();
+ let response=await app.create(videoInput,{profileId,idem:submittedId});
+ assert.equal(response.status,202);
+ const {task}=await response.json(),taskPath=mediaPath+task.id;
+ assert.equal(task.status,'queued');
+ assert.equal(task.uiSettings.videoSeconds,4);
+ assert.equal(task.size,'16:9');
+ assert.equal((await app.request(taskPath+'/video')).status,409);
+ const past=Math.floor(Date.now()/1000)-1201;
+ app.db.raw.prepare('UPDATE tasks SET created_at=?,updated_at=? WHERE id=?').run(past,past,task.id);
+ assert.deepEqual(await syncPendingResults(app.env),{checked:1});
+ const completed=await (await app.request(taskPath,{headers:{'X-API-Profile':otherProfile}})).json();
+ assert.equal(completed.task.status,'succeeded');
+ assert.equal(completed.task.charged,0.12);
+ assert.equal((await app.request(taskPath+'/images/0')).status,404);
+ assert.equal((await app.request(taskPath+'/video',{cookie:''})).status,401);
+ response=await app.request(taskPath+'/video',{headers:{Range:'bytes=0-3'}});
+ assert.equal(response.status,206);
+ assert.equal(response.headers.get('content-range'),'bytes 0-3/8');
+ assert.equal(response.headers.get('content-type'),'video/mp4');
+ assert.match(response.headers.get('content-disposition'),/^inline/);
+ assert.equal(await response.text(),'abcd');
+ response=await app.request(taskPath+'/video?download');
+ assert.match(response.headers.get('content-disposition'),/^attachment.*\.mp4/);
+ assert.equal(await response.text(),'abcdefgh');
+ contentExpired=true;
+ assert.equal((await app.request(taskPath+'/video')).status,410);
+ assert.equal((await (await app.request(taskPath)).json()).task.status,'expired');
+});
+
+test('video uses a single HTTPS link or a saved upload and validates video-specific parameters',async t=>{
+ const image=await readFile(new URL('../public/site-icon.png',import.meta.url));
+ const requests=[];
+ const app=await setup(t,(url,opts)=>{
+  assert(url.endsWith('/v1/videos'));
+  requests.push(JSON.parse(opts.body));
+  return Response.json({id:'video-'+requests.length},{status:202});
+ });
+ const link='https://images.example/train.png';
+ const created=await app.create({...videoInput,model:'muse-video-cdn',seconds:'10',aspect_ratio:'9:16',input_reference:link});
+ assert.equal(created.status,202);
+ const {task}=await created.json();
+ assert.equal(task.uiSettings.videoReferenceURL,link);
+ assert.deepEqual(requests[0],{...videoInput,model:'muse-video-cdn',seconds:'10',aspect_ratio:'9:16',input_reference:link});
+ const upload=(bytes)=>{
+  const form=new FormData();
+  for(const [name,value] of Object.entries(videoInput))form.set(name,value);
+  form.set('image',new Blob([bytes],{type:'image/png'}),'train.png');
+  return form;
+ };
+ const result=await app.create(upload(image));
+ assert.equal(result.status,202);
+ const uploaded=(await result.json()).task;
+ assert.equal(uploaded.references.length,1);
+ assert.equal(app.bucket.objects.size,1);
+ assert.equal(requests[1].input_reference,'data:image/png;base64,'+image.toString('base64'));
+ const reference=await app.request('/api/tasks/'+uploaded.id+'/references/0');
+ assert.deepEqual(Buffer.from(await reference.arrayBuffer()),image);
+ for(const invalid of [
+  {...videoInput,seconds:4},{...videoInput,seconds:'11'},{...videoInput,aspect_ratio:'1:1'},
+  {...videoInput,model:'gpt-image-2.6'},{...videoInput,input_reference:[link]},
+  {...videoInput,input_reference:'https://images.example:8443/train.png'},upload(PNG)
+ ])assert.equal((await app.create(invalid)).status,400);
+ assert.equal(requests.length,2);
+});
+
+test('concurrent and ambiguous video submissions never submit the same paid request twice',async t=>{
+ let submitted=0,release,entered;
+ const started=new Promise(resolve=>{entered=resolve;});
+ const app=await setup(t,async(url)=>{
+  assert(url.endsWith('/v1/videos'));
+  submitted++;
+  entered();
+  await new Promise(resolve=>{release=resolve;});
+  throw new Error('upstream disconnected');
+ });
+ const idem=crypto.randomUUID();
+ const first=app.create(videoInput,{idem});
+ await Promise.race([started,first.then(response=>assert.fail('Video request returned before calling upstream: '+response.status))]);
+ try{
+  const duplicate=await app.create(videoInput,{idem});
+  assert.equal(duplicate.status,200);
+  assert.equal((await duplicate.json()).task.status,'unknown');
+ }finally{release();}
+ const result=(await (await first).json()).task;
+ assert.equal(result.status,'unknown');
+ assert.match(result.error,/预占/);
+ assert.equal((await (await app.create(videoInput,{idem})).json()).task.id,result.id);
+ assert.equal((await app.create({...videoInput,seconds:'8'},{idem})).status,409);
+ assert.equal(submitted,1);
+});
