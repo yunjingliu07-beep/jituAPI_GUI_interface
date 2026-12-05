@@ -106,6 +106,83 @@ async function taskKey(req,env,user,task){
  return (await requestKey(req,env,user)).key;
 }
 async function visibleTask(env,user,id){const task=await one(env.DB,'SELECT tasks.* FROM tasks LEFT JOIN conversations c ON c.id=COALESCE(tasks.conversation_id,tasks.id) WHERE tasks.id=? AND tasks.user_id=? AND c.deleted_at IS NULL',id,user.id);assert(task,'找不到这次创作记录。',404);return task;}
+const canvasKey=(owner,board,id)=>`canvas/${owner}/${board}/${id}`;
+const validCoordinate=n=>Number.isFinite(n)&&Math.abs(n)<=1e8;
+async function handleCanvas(req,env,user,id,assetId){
+ const findBoard=()=>one(env.DB,'SELECT canvas_layout FROM conversations WHERE user_id=? AND id=? AND deleted_at IS NULL',user.id,id);
+ const board=await findBoard();
+ if(!board){
+  const legacy=await one(env.DB,'SELECT prompt FROM tasks WHERE user_id=? AND id=? AND conversation_id IS NULL',user.id,id);
+  assert(legacy,'找不到这张画布。',404);await checkConversationTarget(env,user,id);
+  await ensureConversation(env.DB,user,id,legacy.prompt);
+ }
+ const lookup=()=>one(env.DB,'SELECT id,name,type,size,x,y,ready FROM canvas_assets WHERE user_id=? AND conversation_id=? AND id=?',user.id,id,assetId);
+ if(req.method==='GET'){
+  if(!assetId){
+   const assets=await env.DB.prepare('SELECT id,name,type,size,x,y FROM canvas_assets WHERE user_id=? AND conversation_id=? AND ready=1 ORDER BY rowid').bind(user.id,id).all();
+   return json({layout:JSON.parse(board?.canvas_layout||'{}'),assets:assets.results});
+  }
+  const asset=await lookup();assert(asset?.ready,'素材不存在。',404);
+  const headers={'Content-Type':asset.type,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Accept-Ranges':'bytes'};
+  const range=req.headers.get('range');
+  let offset=0,length=asset.size;
+  if(range){
+   const m=/^bytes=(\d*)-(\d*)$/.exec(range);
+   if(!m||(!m[1]&&!m[2]))return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+asset.size}});
+   offset=m[1]?Number(m[1]):Math.max(0,asset.size-Number(m[2]));
+   const end=m[1]&&m[2]?Math.min(Number(m[2]),asset.size-1):asset.size-1;
+   if(offset>end||offset>=asset.size)return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+asset.size}});
+   length=end-offset+1;headers['Content-Range']=`bytes ${offset}-${end}/${asset.size}`;
+  }
+  const object=await env.BUCKET.get(canvasKey(user.id,id,assetId),range?{range:{offset,length}}:undefined);
+  assert(object,'素材读取失败。',404);headers['Content-Length']=String(length);
+  return new Response(object.body,{status:range?206:200,headers});
+ }
+ return withStorageLock(env,user,async check=>{
+  const fresh=await findBoard();assert(fresh,'画布已移除。',404);
+  if(!assetId&&req.method==='PATCH'){
+   const patch=await bodyJSON(req,512*1024);
+   assert(patch&&typeof patch==='object'&&!Array.isArray(patch),'画布格式错误');
+   const layout=Object.assign(Object.create(null),JSON.parse(fresh.canvas_layout||'{}'));
+   for(const [key,v] of Object.entries(patch)){
+    assert(key==='view'||/^(asset|task|ref):[a-zA-Z0-9:-]{1,100}$/.test(key),'无效素材');
+    assert(v&&validCoordinate(v.x)&&validCoordinate(v.y),'坐标超出范围');
+    if(key==='view'){assert(v.zoom>=0.05&&v.zoom<=5,'无效缩放');layout.view={x:v.x,y:v.y,zoom:v.zoom};}
+    else{assert(Number.isFinite(v.w)&&v.w>=80&&v.w<=2000,'无效尺寸');layout[key]={x:v.x,y:v.y,w:v.w,hidden:v.hidden===true};}
+   }
+   const data=JSON.stringify(layout);assert(data.length<=2e6,'当前画布已满，请新建画布。',413);
+   await enforceStorage(env,user,id,Math.max(0,data.length-(fresh.canvas_layout||'').length),check);
+   await run(env.DB,'UPDATE conversations SET canvas_layout=?,updated_at=? WHERE id=? AND user_id=?',data,now(),id,user.id);
+   return json({ok:true});
+  }
+  assert(assetId&&req.method==='POST','不支持的操作',405);
+  const existing=await lookup();if(existing?.ready)return json({asset:existing});
+  const max=40*1024*1024;
+  const form=await new Response(limitedBody(req.body,max+8192),{headers:req.headers}).formData();
+  const file=form.get('file'),x=Number(form.get('x')),y=Number(form.get('y'));
+  assert(file?.size>0&&file.size<=max&&validCoordinate(x)&&validCoordinate(y),'文件大小或坐标无效。');
+  if(TYPES.has(file.type))await checkFile(file);
+  else{
+   const bytes=new Uint8Array(await file.slice(0,12).arrayBuffer());
+   assert((file.type==='video/mp4'&&String.fromCharCode(...bytes.slice(4,8))==='ftyp')||(file.type==='video/webm'&&[26,69,223,163].every((b,i)=>bytes[i]===b)),'请选择 MP4、WebM 或受支持的图片。');
+  }
+  const usage=await storageUsage(env,user.id);
+  assert(usage.bytes+file.size-(existing?.size||0)<=await accountStorageLimit(env,user),'个人空间不足，请先清理画布。',507);
+  const key=canvasKey(user.id,id,assetId),name=file.name.slice(0,180);
+  if(existing)assert(existing.size===file.size&&existing.type===file.type,'请重新拖入该素材。',409);
+  else await run(env.DB,'INSERT INTO canvas_assets(id,conversation_id,user_id,name,type,size,x,y) VALUES(?,?,?,?,?,?,?,?)',assetId,id,user.id,name,file.type,file.size,x,y);
+  try{
+   await env.BUCKET.put(key,file,{httpMetadata:{contentType:file.type}});await check();
+   await run(env.DB,'UPDATE canvas_assets SET ready=1 WHERE id=? AND user_id=?',assetId,user.id);
+  }catch(error){
+   await check();await env.BUCKET.delete(key);
+   await run(env.DB,'DELETE FROM canvas_assets WHERE id=? AND user_id=? AND ready=0',assetId,user.id);
+   throw error;
+  }
+  return json({asset:{id:assetId,name,type:file.type,size:file.size,x,y}},201);
+ });
+}
+
 async function cleanDeletedConversation(env,user,id,check=async()=>{}){
  try{
   for(;;){
@@ -118,7 +195,9 @@ async function cleanDeletedConversation(env,user,id,check=async()=>{}){
    await check();
    await run(env.DB,`DELETE FROM tasks WHERE user_id=? AND id IN (${rows.results.map(()=>'?').join(',')})`,user.id,...rows.results.map(t=>t.id));
   }
-  await run(env.DB,"UPDATE conversations SET title='',settings=NULL WHERE id=? AND user_id=? AND deleted_at IS NOT NULL",id,user.id);
+  const media=await env.DB.prepare('SELECT id FROM canvas_assets WHERE user_id=? AND conversation_id=?').bind(user.id,id).all();
+  for(const asset of media.results){await check();await env.BUCKET.delete(canvasKey(user.id,id,asset.id));await run(env.DB,'DELETE FROM canvas_assets WHERE id=? AND user_id=?',asset.id,user.id);}
+  await run(env.DB,"UPDATE conversations SET canvas_layout=NULL,title='',settings=NULL WHERE id=? AND user_id=? AND deleted_at IS NOT NULL",id,user.id);
   return true;
  }catch{return false;}
 }
@@ -237,6 +316,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.05.1',date:'2026-12-05',title:'无限画布工作室',
+ changes:['把图片和视频拖入画布，选择素材或视频帧搭配提示词生成图片。','在同一画布里排列素材、查看历史任务和继续编辑作品。']
+},{
  version:'2026.12.01.1',date:'2026-12-01',title:'新增视频生成',
  changes:['支持 Muse Video 和 Muse Video CDN，可用提示词或一张参考图生成 4–10 秒横屏或竖屏视频。','视频可在会话内播放和下载。即图保留成片 24 小时，请及时下载。']
 },{
@@ -284,12 +366,13 @@ export const RELEASES = [{
 }];
 const storageText = field => `length(CAST(COALESCE(${field},'') AS BLOB))`;
 const TASK_STORAGE_SQL = `4096+${['prompt','model','size','ui_settings','reference_files','result_files'].map(storageText).join('+')}+COALESCE((SELECT SUM(MAX(0,CAST(json_extract(value,'$.size') AS INTEGER))) FROM json_each(CASE WHEN json_valid(reference_files) THEN reference_files ELSE '[]' END)),0)+COALESCE((SELECT SUM(MAX(0,CAST(json_extract(value,'$.size') AS INTEGER))) FROM json_each(CASE WHEN json_valid(result_files) THEN result_files ELSE '[]' END)),0)`;
-const CONVERSATION_STORAGE_SQL = `512+${storageText('title')}+${storageText('settings')}`;
+const CONVERSATION_STORAGE_SQL = `512+${storageText('title')}+ ${storageText('settings')}+${storageText('canvas_layout')}`;
 export async function storageUsage(env,userId,conversationId=null) {
  const filter=conversationId?' AND (conversation_id=? OR (conversation_id IS NULL AND id=?))':'';
  const tasks=await one(env.DB,`SELECT COALESCE(SUM(${TASK_STORAGE_SQL}),0) AS bytes,COUNT(*) AS count FROM tasks WHERE user_id=?${filter}`,userId,...(conversationId?[conversationId,conversationId]:[]));
  const chats=await one(env.DB,`SELECT COALESCE(SUM(${CONVERSATION_STORAGE_SQL}),0) AS bytes FROM conversations WHERE user_id=?${conversationId?' AND id=?':''}`,userId,...(conversationId?[conversationId]:[]));
- return {bytes:Number(tasks.bytes)+Number(chats.bytes),tasks:Number(tasks.count)};
+ const media=await one(env.DB,'SELECT COALESCE(SUM(size),0) AS bytes FROM canvas_assets WHERE user_id=?'+(conversationId?' AND conversation_id=?':''),userId,...(conversationId?[conversationId]:[]));
+ return {bytes:Number(media.bytes)+Number(tasks.bytes)+Number(chats.bytes),tasks:Number(tasks.count)};
 }
 async function withStorageLock(env,user,action) {
  const token=uid(),time=Date.now();
@@ -311,7 +394,7 @@ async function quotaRemoveConversation(env,user,id,check) {
 }
 export async function enforceStorage(env,user,protectedId=null,reserveBytes=0,check=async()=>{}) {
  // Retry incomplete physical deletes first. Never forget a file manifest before deletion succeeds.
- const pending=await env.DB.prepare('SELECT c.id FROM conversations c WHERE c.user_id=? AND c.deleted_at IS NOT NULL AND EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=c.user_id AND (t.conversation_id=c.id OR (t.conversation_id IS NULL AND t.id=c.id)))').bind(user.id).all();
+ const pending=await env.DB.prepare('SELECT c.id FROM conversations c WHERE c.user_id=? AND c.deleted_at IS NOT NULL AND (EXISTS(SELECT 1 FROM canvas_assets a WHERE a.conversation_id=c.id) OR EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=c.user_id AND (t.conversation_id=c.id OR (t.conversation_id IS NULL AND t.id=c.id))))').bind(user.id).all();
  for(const c of pending.results){await check();assert(await cleanDeletedConversation(env,user,c.id,check),'图片文件仍在清理，请稍后重试。',503);}
  const limit=await accountStorageLimit(env,user);
  let usage=await storageUsage(env,user.id);
@@ -895,6 +978,8 @@ export function createHandler(assets) {
         if(req.method==='DELETE'){await run(env.DB,'DELETE FROM api_profiles WHERE id=? AND user_id=?',profile.id,user.id);if(user.selected_api_id===profile.id)await run(env.DB,'UPDATE users SET selected_api_id=NULL WHERE id=?',user.id);return json({ok:true});}
         await run(env.DB,'UPDATE users SET selected_api_id=? WHERE id=?',profile.id,user.id);return json({ok:true});
       }
+      const board=path.match(/^\/api\/canvas\/([a-f0-9-]{36})(?:\/([a-f0-9-]{36}))?$/);
+      if(board)return await handleCanvas(req,env,user,board[1],board[2]);
       if(path==='/api/conversations'&&req.method==='POST')return await withStorageLock(env,user,async check=>{
         const input=await bodyJSON(req);assert(typeof input.title==='string'&&input.title.trim()&&input.title.length<=60,'会话名称请填写 1 至 60 个字符。');assert(input.pinned==null||typeof input.pinned==='boolean','置顶设置格式不正确。');const settings=cleanSettings(input.settings);await checkConversationTarget(env,user,input.id);const previous=await one(env.DB,'SELECT title,settings FROM conversations WHERE id=? AND user_id=?',input.id,user.id);const growth=previous?Math.max(0,textBytes(input.title.trim())-textBytes(previous.title)):512+textBytes(input.title.trim())+textBytes(settings);await enforceStorage(env,user,input.id,growth,check);await ensureConversation(env.DB,user,input.id,input.title,settings);await run(env.DB,'UPDATE conversations SET title=?,pinned=?,updated_at=? WHERE id=? AND user_id=?',input.title.trim(),input.pinned?1:0,now(),input.id,user.id);return json({ok:true},201);
       });

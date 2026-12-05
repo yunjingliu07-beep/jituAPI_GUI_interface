@@ -235,3 +235,24 @@ test('failed reference cleanup keeps deleted conversations inaccessible and retr
  const mock=mockUpstream(),a=app();try{await login(a);const form=new FormData();for(const[k,v]of Object.entries({...params,mode:'edit'}))form.set(k,String(v));form.set('image',new File([PNG],'cleanup.png',{type:'image/png'}));const task=(await (await a.req('/api/tasks',form,{headers:{...keyHeaders,'idempotency-key':crypto.randomUUID()}})).json()).task;const remove=a.env.BUCKET.delete;a.env.BUCKET.delete=async()=>{throw Error('temporary storage failure')};const r=await a.req('/api/conversations/'+task.conversationId,undefined,{method:'DELETE'});assert.equal((await r.json()).cleanupPending,true);assert.equal((await a.req('/api/tasks/'+task.id,undefined,{headers:keyHeaders})).status,404);a.env.BUCKET.delete=remove;await a.req('/api/conversations');assert.equal(a.env.BUCKET.objects.size,0);assert.equal(a.db.raw.prepare('SELECT count(*) as n FROM tasks').get().n,0);
  }finally{mock.restore();a.db.raw.close()}
 });
+
+test('canvas uploads, layout patches, ownership, quota and deletion',async()=>{
+ const a=app();await login(a);
+ const id=crypto.randomUUID(),assetId=crypto.randomUUID(),path='/api/canvas/'+id;
+ assert.equal((await a.req('/api/conversations',{id,title:'Canvas'})).status,201);
+ const form=new FormData();form.set('file',new File([PNG],'local.png',{type:'image/png'}));form.set('x','-20');form.set('y','35');
+ assert.equal((await a.req(path+'/'+assetId,form)).status,201);
+ assert.equal((await a.req(path+'/'+assetId,form)).status,200);
+ const key='asset:'+assetId,box={x:30,y:0,w:260,hidden:false};
+ assert.equal((await a.req(path,{[key]:box},{method:'PATCH'})).status,200);
+ assert.equal((await a.req(path,{view:{x:-20,y:40,zoom:.5}},{method:'PATCH'})).status,200);
+ const board=await (await a.req(path)).json();
+ assert.deepEqual(board.layout[key],box);assert.equal(board.assets.length,1);assert.equal(board.assets[0].x,-20);
+ assert.deepEqual(Buffer.from(await (await a.req(path+'/'+assetId)).arrayBuffer()),PNG);
+ const ownerCookie=a.getCookie();await login(a,'other@example.com');
+ assert.equal((await a.req(path)).status,404);assert.equal((await a.req(path+'/'+assetId)).status,404);
+ a.setCookie(ownerCookie);
+ assert.equal((await a.req('/api/conversations/'+id,undefined,{method:'DELETE'})).status,200);
+ assert.equal(a.env.BUCKET.objects.size,0);
+ assert.equal((await a.req(path+'/'+assetId)).status,404);
+});

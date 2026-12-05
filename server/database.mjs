@@ -13,7 +13,8 @@ const migrations=[
  ['0006_owner_activity','api_activity','task_id'],
  ['0007_account_storage_limit','account_storage','limit_bytes'],
  ['0008_generated_results','tasks','result_files'],
- ['0009_storage_quota_3gb',null,null]
+ ['0009_storage_quota_3gb',null,null],
+ ['0010_canvas','conversations','canvas_layout']
 ];
 export function databaseFile(directory){return resolve(directory,'studio.sqlite');}
 export function migrate(directory){
@@ -39,7 +40,7 @@ export function openDatabase(directory){
  // Fail closed when someone starts the service before applying its schema.
  raw.prepare('SELECT password_hash,onboarding_completed_at,selected_api_id,last_seen_release,role,invitation_id FROM users LIMIT 0').all();
  raw.prepare('SELECT reference_files,references_ready,api_profile_id,api_key_hash,result_files,result_count,results_ready,result_error FROM tasks LIMIT 0').all();
- raw.prepare('SELECT pinned,deleted_at FROM conversations LIMIT 0').all();
+ raw.prepare('SELECT canvas_layout,pinned,deleted_at FROM conversations LIMIT 0').all();
  raw.prepare('SELECT notice_revision,limit_bytes FROM account_storage LIMIT 0').all();
  if(!raw.prepare("SELECT 1 FROM app_data_migrations WHERE name='0009_storage_quota_3gb'").get())throw new Error('Apply database migrations before starting the service.');
  raw.prepare('SELECT code_hash,used_by FROM registration_invitations LIMIT 0').all();

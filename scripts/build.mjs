@@ -1,6 +1,6 @@
 import {readFile,mkdir,writeFile,cp,rm} from 'node:fs/promises';
 const assets={};
-for(const [name,type] of [['index.html','text/html; charset=utf-8'],['style.css','text/css; charset=utf-8'],['app.js','application/javascript; charset=utf-8'],['parameters.js','application/javascript; charset=utf-8'],['activity.js','application/javascript; charset=utf-8'],['brand-mark.svg','image/svg+xml']]) assets['/'+name]={type,content:await readFile('public/'+name,'utf8')};
+for(const [name,type] of [['index.html','text/html; charset=utf-8'],['style.css','text/css; charset=utf-8'],['app.js','application/javascript; charset=utf-8'],['parameters.js','application/javascript; charset=utf-8'],['canvas.js','application/javascript; charset=utf-8'],['canvas.css','text/css; charset=utf-8'],['activity.js','application/javascript; charset=utf-8'],['brand-mark.svg','image/svg+xml']]) assets['/'+name]={type,content:await readFile('public/'+name,'utf8')};
 for(const [name,type] of [['cathead.png','image/png'],['cathead+logo.png','image/png'],['site-icon.png','image/png'],['favicon.ico','image/x-icon']]) assets['/'+name]={type,encoding:'base64',content:(await readFile('public/'+name)).toString('base64')};
 assets['/favicon.svg']=assets['/brand-mark.svg'];assets['/favicon.png']=assets['/site-icon.png'];
 const core=await readFile('worker/core.js','utf8');
