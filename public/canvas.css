@@ -51,28 +51,40 @@
 .graph-body>button{padding:6px 9px;border:1px solid #dce6dc;border-radius:7px;background:#f6faf6;color:#305845;font-size:13px}
 .graph-body>button{margin-top:7px;margin-right:5px}
 .graph-state{margin:7px 0;color:#345b48;font-size:13px}
-.graph-task{font-size:13px;color:#4d6154}
-.graph-task summary{cursor:pointer}
+.node article.graph-task{padding:4px 0;font-size:13px;color:#4d6154}
 .graph-tag{max-width:70px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:3px 5px;border-radius:4px;color:#335542;background:#dcece0}
 .node[data-graph-kind=group]{background:#edf5e7;border-color:#8fae87}
 .graph-lines{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none}
-.graph-lines path{fill:none;stroke:#6c9b7f;stroke-width:2.75}
-.graph-lines path.lit{stroke:#287651;stroke-width:4}
+.graph-lines path{fill:none;stroke:#cbd1ce;stroke-width:2.75}
+.graph-lines path.lit{stroke:#adb6b2;stroke-width:3.25}
 .node .graph-port{position:absolute;z-index:3;top:50%;transform:translateY(-50%);border-radius:50%;background:#fff;border:1px solid #6b9e80;color:#2e674d;display:grid;place-items:center;touch-action:none}
-.node .graph-port.out{right:-12px;width:24px;height:24px;padding:0;font-size:18px;font-weight:600;line-height:1;cursor:crosshair}
+.node .graph-port.out{right:-12px;width:24px;height:24px;padding:0;cursor:crosshair}
+.node .graph-port.out svg{display:block;width:16px;height:16px}
 .node .graph-port.out::after{content:"";position:absolute;inset:-6px;border-radius:50%}
 .node .graph-port.out:hover,.node .graph-port.out:focus-visible{background:#315c46;color:white}
 .node .graph-port.in{left:-5px;width:10px;height:10px;pointer-events:none}
-.graph-editor{position:absolute;z-index:10;bottom:62px;left:50%;transform:translateX(-50%);width:min(714px,calc(100% - 126px));display:grid;gap:8px;background:#fff;border:1px solid #d4dfd6;border-radius:17px;padding:14px;color:#26382f;box-shadow:0 9px 28px #23433124}
+.graph-editor{position:absolute;z-index:10;width:min(640px,calc(100% - 24px));display:flex;flex-direction:column;gap:10px;background:#fff;border:1px solid #dce3dd;border-radius:20px;padding:12px 16px 14px;color:#26382f;box-shadow:0 12px 36px #23433129}
+.graph-editor[hidden]{display:none}
 .graph-editor-head,.graph-editor-title,.graph-editor-tools,.graph-controls,.graph-inputs{display:flex;align-items:center;gap:8px;min-width:0}
+.graph-editor-head{cursor:grab;touch-action:none;user-select:none}
+.graph-editor-head:active{cursor:grabbing}
 .graph-editor-title{flex:1;flex-wrap:wrap;gap:0 9px}
-.graph-editor-title strong{font-size:16px;font-weight:650;white-space:nowrap}
+.graph-editor-title strong{font-size:15px;font-weight:650;white-space:nowrap}
 .graph-editor-title span{font-size:13px;color:#51645a;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.graph-editor-icon{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:9px;background:#e8f1e9;color:#315c46}
+.graph-editor-icon{display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:9px;background:#e8f1e9;color:#315c46}
+.graph-editor-handle{width:20px;height:8px;border-block:2px solid #a5aea8;border-radius:2px}
 .graph-editor-close{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:7px;color:#51645a;font-size:23px;line-height:1}
-.graph-inputs{flex-wrap:wrap;max-height:69px;overflow:auto;gap:5px}
-.graph-inputs button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 8px;border-radius:6px;background:#eef4ee;color:#315c46;font-size:13px}
-.graph-editor-prompt{width:100%;min-height:68px;max-height:calc(26dvh + 20px);resize:vertical;display:block;padding:6px 4px;border:0;outline-offset:0;background:#fff;color:#26382f;font-size:16px;line-height:1.45}
+.graph-inputs{padding:4px;overflow-x:auto;scrollbar-width:thin}
+.graph-reference,.graph-reference-add{position:relative;flex:none;width:62px;height:62px;border-radius:12px;background:#f0f3f0}
+.graph-reference>button:first-child:not(.graph-reference-remove){display:block;width:100%;height:100%;border-radius:inherit;padding:0}
+.graph-reference img{display:block;width:100%;height:100%;border-radius:inherit;object-fit:cover}
+.graph-reference button.graph-reference-remove{position:absolute;top:3px;right:3px;display:grid;place-items:center;width:24px;height:24px;padding:0;border-radius:50%;background:#192c22de;color:white;font-size:18px;line-height:1}
+.graph-reference-text{display:flex;align-items:end;width:auto;max-width:158px;padding:8px 10px;color:#315c46;font-size:13px}
+.graph-reference-text span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.graph-reference-add{display:grid;place-items:center;padding:0;color:#496052;border:1px dashed #bbc9be}
+.graph-reference-add:hover{background:#e8f1e9}
+.graph-reference-add svg{display:block;width:23px;height:23px}
+.graph-editor-prompt{width:100%;height:clamp(102px,30dvh,245px);min-height:72px;max-height:42dvh;resize:vertical;display:block;padding:8px 4px;border:0;outline-offset:0;background:#fff;color:#26382f;font-size:16px;line-height:1.65}
 .graph-editor-prompt::placeholder{color:#51645a}
 .graph-editor-prompt:focus-visible{outline:2px solid #74a58a;border-radius:6px}
 .graph-editor-prompt:focus:not(:focus-visible){outline:none}
@@ -81,7 +93,7 @@
 .graph-editor-tools button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:5px 9px;border:1px solid #d4dfd6;background:#f6f9f5;color:#26382f;border-radius:8px;font-size:14px;white-space:nowrap}
 .graph-editor-tools button:hover,.graph-editor-tools button[aria-expanded=true]{background:#e8f1e9}
 .graph-editor-tools .graph-mention{width:36px;color:#315c46;font-size:18px;font-weight:650}
-.graph-editor-tools .graph-editor-more{padding-inline:9px;font-size:17px}
+.graph-editor-tools .graph-editor-more{width:36px;padding:0}
 .graph-editor-tools .graph-primary{margin-left:auto;background:#315c46;border-color:#315c46;color:#fff;font-weight:600}
 .graph-editor-tools .graph-primary:hover{background:#244b36}
 .graph-parameter{max-width:100%}
@@ -107,18 +119,23 @@
 .graph-name .graph-primary{background:#305e47;color:#fff;border-color:#305e47}
 .graph-project{padding:2px 8px}
 @media(max-width:700px){
- .graph-editor{left:auto;right:8px;bottom:54px;transform:none;width:calc(100% - 63px);padding:10px;gap:6px}
+ .graph-editor{padding:10px;gap:7px}
  .graph-editor-tools button{font-size:13px;padding-inline:7px}
  .graph-parameter-icon{display:none}
 }
 @media(max-height:480px){
- .graph-editor{bottom:46px;gap:5px;padding-block:8px}
- .graph-editor-prompt{min-height:45px}
- .graph-inputs{max-height:34px}
+ .graph-editor{gap:4px;padding-block:8px}
+ .graph-editor-prompt{min-height:60px;height:18dvh}
+ .graph-reference,.graph-reference-add{width:45px;height:45px}
 }
 @media(pointer:coarse){.graph-editor-tools button,.graph-menu-item{min-height:42px}}
 .graph-pan,.graph-pan .node{cursor:grab!important}
 #board-status{left:62px}
 .graph-picking{cursor:crosshair!important}.graph-picking .node{cursor:crosshair}
-.graph-variations{display:flex;gap:4px;margin-top:5px;overflow:auto}
-.graph-variations button{padding:0;width:60px;height:60px;flex-shrink:0}.graph-variations img{height:100%;object-fit:cover}
+#download-selection{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;min-height:34px;padding:5px 11px;border:1px solid #cedbd0;border-radius:8px;background:#f2f7f2;color:#305845;font-size:14px;font-weight:600;white-space:nowrap}
+#download-selection:enabled:hover{background:#e6efe7}
+#download-selection:disabled{opacity:.45}
+@media(max-width:540px){
+ #download-selection{padding:5px 7px}
+ .download-label{display:none}
+}

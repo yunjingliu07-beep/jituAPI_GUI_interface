@@ -122,6 +122,10 @@ function graphNodeData(value){
   if(mentions.length)data.mentions=[...new Map(mentions.map(({key,name})=>[key,{key,name}])).values()];
  }
  if(value.group){assert(/^node:[a-f0-9-]{36}$/.test(value.group),'分组无效');data.group=value.group;}
+ if(value.generatedFrom){
+  assert(typeof value.generatedFrom==='string'&&graphKey.test(value.generatedFrom),'生成来源无效');
+  data.generatedFrom=value.generatedFrom;
+ }
  if(value.request){assert(/^[a-f0-9-]{36}$/.test(value.request),'任务编号无效');data.request=value.request;}
  if(value.media){
   assert(mediaPath.test(value.media.url)&&['image','video','audio'].includes(String(value.media.type).split('/')[0]),'素材地址无效');
@@ -372,6 +376,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.06.4',date:'2026-12-06',title:'浮动生成编辑器与独立作品节点',
+ changes:['扩大提示词区域，编辑器上方显示参考图缩略图。可拖动窗口，窗口也会随当前节点移动。','生成和重新生成的每份素材都会作为独立节点放在原节点旁边。选中素材后，可用右上角按钮直接下载。','画布连线改为浅灰色，添加菜单保留文本、图片和视频节点。']
+},{
  version:'2026.12.06.3',date:'2026-12-06',title:'生成编辑器和节点连接',
  changes:['节点右侧加号垂直居中，单击可新建并连接，长按拖拽可继续连线。','生成编辑器将模型、比例、清晰度和张数收在底部。','输入 @ 可挑选画布图片，将文件名插入提示词并带上参考图。']
 },{

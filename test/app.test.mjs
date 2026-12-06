@@ -288,6 +288,12 @@ test('saved canvas workflows preserve node references and are private to their o
  assert.deepEqual(layout[image].inputs,[text]);
  assert.deepEqual(layout[video].inputs,[image]);
  assert.deepEqual(layout[video].mentions,[mention]);
+ const result='node:'+crypto.randomUUID(),request=crypto.randomUUID();
+ const resultNode={...node('image',1150,'重新绘制海报',[text]),generatedFrom:image,request};
+ assert.equal((await a.req(path,{[result]:resultNode},{method:'PATCH'})).status,200);
+ const updated=(await (await a.req(path)).json()).layout;
+ assert.deepEqual(updated[result],{...resultNode,hidden:false});
+ assert.deepEqual(updated[image],layout[image]);
  const edited={...layout[video],prompt:'镜头左移'};
  assert.equal((await a.req(path,{[video]:edited},{method:'PATCH'})).status,200);
  assert.equal((await (await a.req(path)).json()).layout[video].mentions,undefined);
