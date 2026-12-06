@@ -10,7 +10,7 @@ const stored={id:'saved',conversationId:'chat',upstreamId:'upstream',prompt:'cat
 test('saved images and old thumbnails load without a selected API; unsaved expired images do not',async()=>{
  const calls=[],queries=[],images=new Map(),tasks=new Map([[stored.id,stored]]),runtimes=new Map();
  const context=vm.createContext({apiKey:'',user:{},activeId:'chat',epoch:1,images,tasks,Date,URL:{createObjectURL:()=> 'blob:stored'},runtime:id=>{if(!runtimes.has(id))runtimes.set(id,{});return runtimes.get(id);},threadTasks:()=>[...tasks.values()],queryTask:id=>queries.push(id),startPolling(){},updateTurn(){},renderSidebar(){},api:async path=>{calls.push(path);return new Blob(['image'],{type:'image/png'});}});
- vm.runInContext(mediaHelpers+extract('function hasSavedImage','function expireLocalTasks')+extract('function ensureRecentThumbnails','async function loadHistory'),context);
+ vm.runInContext(mediaHelpers+extract('function firstImageIndex','function expireLocalTasks')+extract('function ensureRecentThumbnails','async function loadHistory'),context);
  vm.runInContext('ensureActiveResults()',context);assert.deepEqual(queries,['saved']);
  await vm.runInContext('loadImage(tasks.get("saved"),0)',context);assert.deepEqual(calls,['/api/tasks/saved/images/0']);assert.equal(images.get('saved:0').url,'blob:stored');
  images.clear();tasks.set('old',{...stored,id:'old',savedImages:[],resultsSaved:false});calls.length=0;

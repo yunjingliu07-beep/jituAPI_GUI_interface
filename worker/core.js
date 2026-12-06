@@ -119,7 +119,10 @@ function graphNodeData(value){
  if(value.mentions!=null){
   assert(Array.isArray(value.mentions)&&value.mentions.length<=80&&value.mentions.every(item=>typeof item?.key==='string'&&graphKey.test(item.key)&&typeof item.name==='string'&&item.name.length>0&&item.name.length<=180),'画布引用无效');
   const mentions=value.mentions.filter(item=>value.prompt.includes(item.name));
-  if(mentions.length)data.mentions=[...new Map(mentions.map(({key,name})=>[key,{key,name}])).values()];
+  if(mentions.length)data.mentions=[...new Map(mentions.map(({key,name,start})=>{
+   const offset=Number.isInteger(start)&&start>=0&&value.prompt.startsWith(name,start)?start:null;
+   return [JSON.stringify([key,name,offset]),offset==null?{key,name}:{key,name,start:offset}];
+  })).values()];
  }
  if(value.group){assert(/^node:[a-f0-9-]{36}$/.test(value.group),'分组无效');data.group=value.group;}
  if(value.generatedFrom){
@@ -165,6 +168,132 @@ async function canvasLibrary(req,env,user){
  });
 }
 
+async function cleanCanvasFiles(env,user,check){
+ const rows=await env.DB.prepare('SELECT bucket,object_key FROM canvas_file_deletions WHERE user_id=?').bind(user.id).all();
+ try{
+  for(const kind of ['canvas','results']){
+   const keys=rows.results.filter(row=>row.bucket===kind).map(row=>row.object_key);
+   if(!keys.length)continue;
+   const bucket=kind==='results'?resultsBucket(env):env.BUCKET;
+   if(!bucket)return false;
+   for(let offset=0;offset<keys.length;offset+=100){
+    const batch=keys.slice(offset,offset+100);
+    await check();await bucket.delete(batch);
+    await run(env.DB,'DELETE FROM canvas_file_deletions WHERE user_id=? AND bucket=? AND object_key IN (SELECT value FROM json_each(?))',user.id,kind,JSON.stringify(batch));
+   }
+  }
+  return true;
+ }catch{return false;}
+}
+
+async function deleteCanvasNodes(req,env,user,id,layout,check){
+ const {keys}=await bodyJSON(req,256*1024);
+ assert(Array.isArray(keys)&&keys.length>0&&keys.every(key=>typeof key==='string'&&graphKey.test(key)),'请选择要删除的节点。');
+ const nodes=new Set(keys),assets=new Set(),affected=new Map();
+ const files={canvas:new Set(),results:new Set()},removedTaskIds=[],updatedTasks=[],deletedURLs=new Set();
+ const rows=await env.DB.prepare('SELECT * FROM tasks WHERE user_id=? AND (conversation_id=? OR (conversation_id IS NULL AND id=?))').bind(user.id,id,id).all();
+ const byId=new Map(rows.results.map(row=>[row.id,row]));
+ for(const row of rows.results)if(row.idempotency_key)byId.set(row.idempotency_key,row);
+ const uploads=await env.DB.prepare('SELECT id FROM canvas_assets WHERE user_id=? AND conversation_id=?').bind(user.id,id).all();
+ const uploadIds=new Set(uploads.results.map(row=>row.id));
+ const ownMediaPrefix='/api/canvas/'+id+'/';
+ const deletedAssetLinks=new Set();
+ function taskChange(row){
+  if(!affected.has(row.id))affected.set(row.id,{task:row,images:new Set(),refs:new Set()});
+  return affected.get(row.id);
+ }
+ for(const key of nodes){
+  const [kind,uid,position]=key.split(':');
+  const entry=layout[key],index=Number(position??0);
+  if(kind==='asset'&&uploadIds.has(uid))assets.add(uid);
+  if(entry?.media?.url?.startsWith(ownMediaPrefix))deletedAssetLinks.add(entry.media.url.slice(ownMediaPrefix.length));
+  if(kind==='ref'){
+   const task=byId.get(uid);
+   if(task&&Number.isInteger(index)&&index>=0)taskChange(task).refs.add(index);
+   if(!entry?.request)continue;
+  }
+  const task=byId.get(entry?.request||(kind==='task'?uid:undefined));
+  if(task){
+   const update=taskChange(task);
+   if(task.mode==='video'||task.status!=='succeeded')update.whole=true;
+   else if(Number.isInteger(index)&&index>=0&&index<(task.result_count||task.count))update.images.add(index);
+  }
+ }
+ // Pasted nodes can own a hidden upload. Its bytes are shared only by other live aliases.
+ for(const assetId of deletedAssetLinks){
+  if(!uploadIds.has(assetId)||!layout['asset:'+assetId]?.hidden)continue;
+  if(!Object.entries(layout).some(([key,node])=>!nodes.has(key)&&!node.hidden&&node.media?.url===ownMediaPrefix+assetId)){
+   assets.add(assetId);nodes.add('asset:'+assetId);
+  }
+ }
+ for(const assetId of assets){
+  files.canvas.add(canvasKey(user.id,id,assetId));
+  deletedURLs.add(ownMediaPrefix+assetId);
+ }
+ const statements=[];
+ for(const {task,images,refs,whole} of affected.values()){
+  const identifier=task.idempotency_key||task.id;
+  const taskURL='/api/tasks/'+task.id;
+  const count=task.result_count||task.count;
+  const mask=[...images].reduce((value,index)=>value|(1<<index),task.deleted_result_mask);
+  const removeTask=whole||(images.size>0&&mask===(1<<count)-1);
+  const sourceRefs=taskReferences(task),sourceImages=taskResults(task);
+  if(removeTask){
+   removedTaskIds.push(task.id);
+   nodes.add('task:'+identifier);
+   if(task.idempotency_key)nodes.add('node:'+task.idempotency_key);
+   for(const [key,node] of Object.entries(layout))if(node.request===task.idempotency_key&&task.idempotency_key)nodes.add(key);
+   for(let index=1;index<count;index++)nodes.add('task:'+identifier+':'+index);
+   if(task.mode==='video')deletedURLs.add(taskURL+'/video');
+   for(let index=0;index<count;index++)deletedURLs.add(taskURL+'/images/'+index);
+   statements.push(env.DB.prepare('DELETE FROM tasks WHERE id=? AND user_id=?').bind(task.id,user.id));
+  }
+  for(const ref of sourceRefs){
+   if(!removeTask&&!refs.has(ref.index))continue;
+   assert(ref.key.startsWith(`references/${user.id}/${task.id}/`),'图片归属信息不正确。',503);
+   files.canvas.add(ref.key);deletedURLs.add(taskURL+'/references/'+ref.index);nodes.add('ref:'+task.id+':'+ref.index);
+  }
+  for(const image of sourceImages){
+   if(!removeTask&&!images.has(image.index))continue;
+   assert(image.key.startsWith(`generated/${user.id}/${task.id}/`),'图片归属信息不正确。',503);
+   files.results.add(image.key);
+  }
+  for(const index of images)deletedURLs.add(taskURL+'/images/'+index);
+  if(removeTask)continue;
+  const references=sourceRefs.filter(ref=>!refs.has(ref.index));
+  const results=sourceImages.filter(image=>!images.has(image.index));
+  const ready=task.results_ready||Number(task.status==='succeeded'&&results.filter(image=>image.ready).length===resultIndices(task,mask).length);
+  const changed={...task,reference_files:JSON.stringify(references),result_files:JSON.stringify(results),deleted_result_mask:mask,results_ready:ready};
+  statements.push(env.DB.prepare('UPDATE tasks SET reference_files=?,result_files=?,deleted_result_mask=?,results_ready=? WHERE id=? AND user_id=?').bind(changed.reference_files,changed.result_files,mask,ready,task.id,user.id));
+  updatedTasks.push(publicTask(changed));
+ }
+
+ const changedLayout=Object.create(null);
+ for(const key of nodes){
+  // Keep only the identifier so stale canvas saves cannot recreate a deleted node.
+  changedLayout[key]=layout[key]={deleted:true,hidden:true};
+ }
+ for(const [key,node] of Object.entries(layout)){
+  if(!node.kind||node.deleted)continue;
+  const inputs=node.inputs.filter(input=>!nodes.has(input));
+  const mentions=node.mentions?.filter(mention=>!nodes.has(mention.key));
+  const group=nodes.has(node.group)?undefined:node.group;
+  const origin=nodes.has(node.generatedFrom)?undefined:node.generatedFrom;
+  const media=deletedURLs.has(node.media?.url)?undefined:node.media;
+  if(inputs.length!==node.inputs.length||mentions?.length!==node.mentions?.length||group!==node.group||origin!==node.generatedFrom||media!==node.media){
+   changedLayout[key]=layout[key]={...node,inputs,mentions,group,generatedFrom:origin,media};
+  }
+ }
+ if(assets.size)statements.push(env.DB.prepare('DELETE FROM canvas_assets WHERE user_id=? AND conversation_id=? AND id IN (SELECT value FROM json_each(?))').bind(user.id,id,JSON.stringify([...assets])));
+ for(const [bucket,keys] of Object.entries(files)){
+  if(keys.size)statements.push(env.DB.prepare('INSERT OR IGNORE INTO canvas_file_deletions (user_id,bucket,object_key) SELECT ?,?,value FROM json_each(?)').bind(user.id,bucket,JSON.stringify([...keys])));
+ }
+ statements.push(env.DB.prepare('UPDATE conversations SET canvas_layout=?,updated_at=? WHERE id=? AND user_id=?').bind(JSON.stringify(layout),now(),id,user.id));
+ await check();await env.DB.batch(statements);
+ const cleanupPending=!await cleanCanvasFiles(env,user,check);
+ return json({layout:changedLayout,assetIds:[...assets],removedTaskIds,tasks:updatedTasks,cleanupPending});
+}
+
 const validCoordinate=n=>Number.isFinite(n)&&Math.abs(n)<=1e8;
 async function handleCanvas(req,env,user,id,assetId){
  const findBoard=()=>one(env.DB,'SELECT canvas_layout FROM conversations WHERE user_id=? AND id=? AND deleted_at IS NULL',user.id,id);
@@ -198,15 +327,24 @@ async function handleCanvas(req,env,user,id,assetId){
  }
  return withStorageLock(env,user,async check=>{
   const fresh=await findBoard();assert(fresh,'画布已移除。',404);
+  if(!assetId&&req.method==='DELETE')return deleteCanvasNodes(req,env,user,id,Object.assign(Object.create(null),JSON.parse(fresh.canvas_layout||'{}')),check);
   if(!assetId&&req.method==='PATCH'){
    const patch=await bodyJSON(req,512*1024);
    assert(patch&&typeof patch==='object'&&!Array.isArray(patch),'画布格式错误');
    const layout=Object.assign(Object.create(null),JSON.parse(fresh.canvas_layout||'{}'));
    for(const [key,v] of Object.entries(patch)){
     assert(key==='view'||graphKey.test(key),'无效素材');
+    if(layout[key]?.deleted)continue;
     assert(v&&validCoordinate(v.x)&&validCoordinate(v.y),'坐标超出范围');
     if(key==='view'){assert(v.zoom>=0.05&&v.zoom<=5,'无效缩放');layout.view={x:v.x,y:v.y,zoom:v.zoom};}
-    else{assert(Number.isFinite(v.w)&&v.w>=80&&v.w<=2000,'无效尺寸');layout[key]={x:v.x,y:v.y,w:v.w,hidden:v.hidden===true,...(v.kind?graphNodeData(v):{})};}
+    else{
+     assert(Number.isFinite(v.w)&&v.w>=80&&v.w<=2000,'无效尺寸');
+     const data=v.kind?graphNodeData(v):{};
+     if(data.inputs)data.inputs=data.inputs.filter(input=>!layout[input]?.deleted);
+     if(data.mentions)data.mentions=data.mentions.filter(mention=>!layout[mention.key]?.deleted);
+     for(const field of ['group','generatedFrom'])if(layout[data[field]]?.deleted)delete data[field];
+     layout[key]={x:v.x,y:v.y,w:v.w,hidden:v.hidden===true,...data};
+    }
    }
    const data=JSON.stringify(layout);assert(data.length<=2e6,'当前画布已满，请新建画布。',413);
    await enforceStorage(env,user,id,Math.max(0,data.length-(fresh.canvas_layout||'').length),check);
@@ -214,6 +352,7 @@ async function handleCanvas(req,env,user,id,assetId){
    return json({ok:true});
   }
   assert(assetId&&req.method==='POST','不支持的操作',405);
+  assert(!JSON.parse(fresh.canvas_layout||'{}')['asset:'+assetId]?.deleted,'素材已删除。',404);
   const existing=await lookup();if(existing?.ready)return json({asset:existing});
   const max=40*1024*1024;
   const form=await new Response(limitedBody(req.body,max+8192),{headers:req.headers}).formData();
@@ -376,6 +515,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.06.5',date:'2026-12-06',title:'永久删除素材与行内参考图',
+ changes:['删除节点前需要确认。已删除的节点和对应素材会从个人空间清理。','单击或右键单击作品，可从素材菜单下载。','在提示词中使用 @ 引用图片，编辑时会显示行内缩略图。']
+},{
  version:'2026.12.06.4',date:'2026-12-06',title:'浮动生成编辑器与独立作品节点',
  changes:['扩大提示词区域，编辑器上方显示参考图缩略图。可拖动窗口，窗口也会随当前节点移动。','生成和重新生成的每份素材都会作为独立节点放在原节点旁边。选中素材后，可用右上角按钮直接下载。','画布连线改为浅灰色，添加菜单保留文本、图片和视频节点。']
 },{
@@ -466,6 +608,7 @@ async function quotaRemoveConversation(env,user,id,check) {
 }
 export async function enforceStorage(env,user,protectedId=null,reserveBytes=0,check=async()=>{}) {
  // Retry incomplete physical deletes first. Never forget a file manifest before deletion succeeds.
+ assert(await cleanCanvasFiles(env,user,check),'已删除素材的文件仍在清理，请稍后重试。',503);
  const pending=await env.DB.prepare('SELECT c.id FROM conversations c WHERE c.user_id=? AND c.deleted_at IS NOT NULL AND (EXISTS(SELECT 1 FROM canvas_assets a WHERE a.conversation_id=c.id) OR EXISTS(SELECT 1 FROM tasks t WHERE t.user_id=c.user_id AND (t.conversation_id=c.id OR (t.conversation_id IS NULL AND t.id=c.id))))').bind(user.id).all();
  for(const c of pending.results){await check();assert(await cleanDeletedConversation(env,user,c.id,check),'图片文件仍在清理，请稍后重试。',503);}
  const limit=await accountStorageLimit(env,user);
@@ -485,7 +628,7 @@ export async function enforceStorage(env,user,protectedId=null,reserveBytes=0,ch
 }
 async function storageSnapshot(env,user) {
  const usage=await storageUsage(env,user.id),state=await one(env.DB,'SELECT * FROM account_storage WHERE user_id=?',user.id);
- const pending=await one(env.DB,'SELECT 1 AS found FROM conversations c JOIN tasks t ON (t.conversation_id=c.id OR (t.conversation_id IS NULL AND t.id=c.id)) AND t.user_id=c.user_id WHERE c.user_id=? AND c.deleted_at IS NOT NULL LIMIT 1',user.id);
+ const pending=await one(env.DB,'SELECT 1 AS found FROM canvas_file_deletions WHERE user_id=? UNION ALL SELECT 1 FROM conversations c JOIN tasks t ON (t.conversation_id=c.id OR (t.conversation_id IS NULL AND t.id=c.id)) AND t.user_id=c.user_id WHERE c.user_id=? AND c.deleted_at IS NOT NULL LIMIT 1',user.id,user.id);
  return {usedBytes:usage.bytes,limitBytes:await accountStorageLimit(env,user),pendingCleanup:!!pending,notice:state&&state.notice_revision>state.acknowledged_revision?{revision:state.notice_revision,conversations:state.notice_conversations,tasks:state.notice_tasks,createdAt:state.notice_at}:null};
 }
 export async function maintainAccountStorage(env,user) {
@@ -596,7 +739,7 @@ function taskReferences(task) {try{const refs=JSON.parse(task.reference_files);r
 function referenceManifest(userId,taskId,inputs){return inputs.map(({file,kind,hash},index)=>({key:`references/${userId}/${taskId}/${index}-${hash}`,index,kind,name:String(file.name||`${kind}-${index+1}`).slice(0,240),type:file.type,size:file.size}));}
 const textBytes=value=>enc.encode(value||'').length;
 async function saveTaskReferences(env,user,task,inputs) {
- if(!inputs.length||(taskReferences(task).length&&task.references_ready!==0))return;
+ if(!inputs.length||(task.reference_files!=null&&task.references_ready!==0))return;
  assert(env.BUCKET,'参考图存储尚未就绪，请稍后恢复原提交；尚未提交生图请求。',503);
  const references=referenceManifest(user.id,task.id,inputs);
  // Persist the whole manifest before any put, so interrupted/failed writes remain accounted for.
@@ -742,12 +885,12 @@ async function createTask(req,env,user,video=false) {
    if(current){assert(current.fingerprint===fingerprint,'恢复原提交时，请保持原参数不变。',409);task=current;}
    const taskId=current?.id||uid();
    const target=current?.conversation_id||conversationId||taskId;
-   if(target){const c=await one(env.DB,'SELECT user_id,deleted_at FROM conversations WHERE id=?',target);assert(!c||(c.user_id===user.id&&!c.deleted_at),'找不到这个生图会话。',404);const legacy=await one(env.DB,'SELECT user_id FROM tasks WHERE id=? AND conversation_id IS NULL',target);assert(!legacy||legacy.user_id===user.id,'找不到这个生图会话。',404);}
+   if(target){const c=await one(env.DB,'SELECT user_id,deleted_at,canvas_layout FROM conversations WHERE id=?',target);assert(!c||(c.user_id===user.id&&!c.deleted_at),'找不到这个生图会话。',404);const layout=JSON.parse(c?.canvas_layout||'{}');assert(!layout['node:'+idem]?.deleted&&!layout['task:'+idem]?.deleted,'这次创作已删除。',404);const legacy=await one(env.DB,'SELECT user_id FROM tasks WHERE id=? AND conversation_id IS NULL',target);assert(!legacy||legacy.user_id===user.id,'找不到这个生图会话。',404);}
    const chat=await one(env.DB,'SELECT title,settings FROM conversations WHERE id=? AND user_id=?',target,user.id);
    const legacy=chat?null:await one(env.DB,'SELECT prompt FROM tasks WHERE id=? AND user_id=? AND conversation_id IS NULL',target,user.id);
    let reserve=current?0:4096+textBytes(p.prompt)+textBytes(p.model)+textBytes(p.size)+textBytes(taskSettings);
    if(!current)reserve+=chat?Math.max(0,textBytes(uiSettings||chat.settings)-textBytes(chat.settings)):512+textBytes((legacy?.prompt||p.prompt).slice(0,60))+textBytes(uiSettings);
-   if(referenceInputs.length&&(!current||!taskReferences(current).length||current.references_ready===0)){
+   if(referenceInputs.length&&(!current||current.reference_files==null||current.references_ready===0)){
     const refs=referenceManifest(user.id,taskId,referenceInputs),oldRefs=current?taskReferences(current):[];
     reserve+=Math.max(0,textBytes(JSON.stringify(refs))+refs.reduce((n,r)=>n+r.size,0)-textBytes(current?.reference_files)-oldRefs.reduce((n,r)=>n+Number(r.size||0),0));
    }
@@ -806,9 +949,9 @@ async function createTask(req,env,user,video=false) {
   let saved=await visibleTask(env,user,task.id);
   if(video)return json({task:publicTask(saved)},202);
   if(saved.status==='succeeded'&&data.data)saved=await archiveTaskResult(env,user,saved,data);
-  return json({task:publicTask(saved),result:saved.status==='succeeded'&&data.data?(saved.results_ready?savedResult(saved):data):undefined},202);
+  return json({task:publicTask(saved),result:saved.status==='succeeded'&&data.data?(saved.results_ready?savedResult(saved):removeDeletedImages(saved,data)):undefined},202);
 }
-export function publicTask(t) {if(t.mode!=='video'&&ACTIVE_TASK_STATUSES.includes(t.status)&&t.created_at+GENERATION_TIMEOUT_SECONDS<=now())t={...t,status:'timed_out',error:GENERATION_TIMEOUT_MESSAGE};const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:t.mode!=='video'&&t.created_at+43200<now()&&t.status==='succeeded'&&!taskResults(t).some(f=>f.ready)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
+export function publicTask(t) {if(t.mode!=='video'&&ACTIVE_TASK_STATUSES.includes(t.status)&&t.created_at+GENERATION_TIMEOUT_SECONDS<=now())t={...t,status:'timed_out',error:GENERATION_TIMEOUT_MESSAGE};const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,deletedImages:t.deleted_result_mask?Array.from({length:t.result_count||t.count},(_,index)=>index).filter(index=>resultDeleted(t,index)):[],resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:t.mode!=='video'&&t.created_at+43200<now()&&t.status==='succeeded'&&!taskResults(t).some(f=>f.ready)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
 async function taskResult(env,user,id,req) {
   await expireTimedOutTasks(env,user.id);
   const task=await visibleTask(env,user,id);
@@ -831,7 +974,7 @@ async function taskResult(env,user,id,req) {
   await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=?,charged=COALESCE(?,charged),balance=COALESCE(?,balance) WHERE id=? AND status<>'timed_out' AND results_ready=0 AND (status<>'succeeded' OR ?='succeeded')`,data.status,error,now(),data.result?.jitu?.charged??null,data.result?.jitu?.balance??null,task.id,data.status);
   let saved=await visibleTask(env,user,id);
   if(saved.status==='succeeded'&&!saved.results_ready&&data.status==='succeeded')saved=await archiveTaskResult(env,user,saved,data.result);
-  return {task:publicTask(saved),result:saved.status==='succeeded'?(saved.results_ready?savedResult(saved):data.result||savedResult(saved)):undefined};
+  return {task:publicTask(saved),result:saved.status==='succeeded'?(saved.results_ready?savedResult(saved):removeDeletedImages(saved,data.result)||savedResult(saved)):undefined};
 }
 async function videoTaskResult(env,user,task,req) {
  if(!task.upstream_id||!ACTIVE_TASK_STATUSES.includes(task.status))return {task:publicTask(task)};
@@ -890,7 +1033,15 @@ async function resultImageBytes(item) {
 }
 function resultsBucket(env){return env.RESULTS_BUCKET||env.BUCKET;}
 function taskResults(task){try{const files=JSON.parse(task.result_files);return Array.isArray(files)?files:[];}catch{return [];}}
-function savedResult(task){return {data:Array.from({length:task.result_count||task.count},(_,index)=>({saved:taskResults(task).some(f=>f.ready&&f.index===index)}))};}
+function resultDeleted(task,index){return Boolean(task.deleted_result_mask&(1<<index));}
+function resultIndices(task,mask=task.deleted_result_mask){
+ return Array.from({length:task.result_count||task.count},(_,index)=>index).filter(index=>!(mask&(1<<index)));
+}
+function removeDeletedImages(task,result){
+ if(!task.deleted_result_mask||!Array.isArray(result?.data))return result;
+ return {...result,data:result.data.map((image,index)=>resultDeleted(task,index)?null:image)};
+}
+function savedResult(task){return {data:Array.from({length:task.result_count||task.count},(_,index)=>resultDeleted(task,index)?null:{saved:taskResults(task).some(f=>f.ready&&f.index===index)})};}
 async function archiveTaskResult(env,user,task,result) {
  try{
   assert(Array.isArray(result?.data)&&result.data.length>0&&result.data.length<=16,'生图已完成，但服务未提供可保存的图片，请稍后重试保存。',502);
@@ -899,13 +1050,13 @@ async function archiveTaskResult(env,user,task,result) {
   for(let index=0;index<result.data.length;index++){
    assert(!env.RESULTS_STOPPED,'服务正在重启，图片将在启动后继续保存。',503);
    task=await visibleTask(env,user,task.id);
-   if(taskResults(task).some(f=>f.index===index&&f.ready))continue;
+   if(resultDeleted(task,index)||taskResults(task).some(f=>f.index===index&&f.ready))continue;
    const {bytes,type}=await resultImageBytes(result.data[index]);
    assert(!env.RESULTS_STOPPED,'服务正在重启，图片将在启动后继续保存。',503);
    await withStorageLock(env,user,async check=>{
     task=await visibleTask(env,user,task.id);
     const files=taskResults(task),previous=files.find(f=>f.index===index);
-    if(previous?.ready)return;
+    if(resultDeleted(task,index)||previous?.ready)return;
     // Record a deterministic destination and the full reservation before writing.
     // A failed put remains accounted for and can be retried or deleted safely.
     const planned={index,key:`generated/${user.id}/${task.id}/${index}`,type,size:Math.max(previous?.size||0,bytes.byteLength),ready:false};
@@ -915,7 +1066,7 @@ async function archiveTaskResult(env,user,task,result) {
     await run(env.DB,'UPDATE tasks SET result_files=?,result_count=?,results_ready=0,result_error=NULL WHERE id=? AND user_id=?',manifest,result.data.length,task.id,user.id);
     await resultsBucket(env).put(planned.key,bytes,{httpMetadata:{contentType:type}});await check();
     planned.ready=true;planned.size=bytes.byteLength;
-    const complete=next.length===result.data.length&&next.every(f=>f.ready);
+    const complete=next.length===resultIndices({...task,result_count:result.data.length}).length&&next.every(f=>f.ready);
     await run(env.DB,'UPDATE tasks SET result_files=?,results_ready=?,result_error=NULL WHERE id=? AND user_id=?',JSON.stringify(next),complete?1:0,task.id,user.id);
    });
   }
@@ -939,9 +1090,9 @@ function imageResponse(bytes,type,id,index){
 }
 async function downloadImage(env,user,id,index,req) {
  assert(Number.isInteger(index)&&index>=0&&index<16,'图片序号无效。');
- let task=await visibleTask(env,user,id);assert(task.mode!=='video','这条创作结果是视频。',404);let stored=await storedImage(env,user,task,index);if(stored)return stored;
+ let task=await visibleTask(env,user,id);assert(task.mode!=='video','这条创作结果是视频。',404);assert(!resultDeleted(task,index),'这张图片已删除。',404);let stored=await storedImage(env,user,task,index);if(stored)return stored;
  const result=await taskResult(env,user,id,req);assert(result.task.status==='succeeded','图片还没有生成完成或未保存的结果已过期。',409);
- task=await visibleTask(env,user,id);stored=await storedImage(env,user,task,index);if(stored)return stored;
+ task=await visibleTask(env,user,id);assert(!resultDeleted(task,index),'这张图片已删除。',404);stored=await storedImage(env,user,task,index);if(stored)return stored;
  const item=result.result?.data?.[index];assert(item&&(item.b64_json||item.url),'这张图片尚未保存，供应商结果也可能已过期。',404);
  const {bytes,type}=await resultImageBytes(item);return imageResponse(bytes,type,id,index);
 }

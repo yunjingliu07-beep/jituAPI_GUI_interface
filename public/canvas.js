@@ -119,13 +119,13 @@ export function mountCanvas(app){
   if(graph.owns(t))return;
   refs.forEach((ref,i)=>{
    const key='ref:'+t.id+':'+ref.index;
-   if(!graph.renderAsset(key))assetNode({id:t.id+':'+ref.index,name:(ref.kind==='mask'?'遮罩 · ':'参考 · ')+ref.name,filename:ref.name,type:ref.type,url:'/api/tasks/'+t.id+'/references/'+ref.index,x:-300*Math.floor(i/2),y:index*660+i%2*312},key);
+   if(!current.layout[key]?.deleted&&!graph.renderAsset(key))assetNode({id:t.id+':'+ref.index,name:(ref.kind==='mask'?'遮罩 · ':'参考 · ')+ref.name,filename:ref.name,type:ref.type,url:'/api/tasks/'+t.id+'/references/'+ref.index,x:-300*Math.floor(i/2),y:index*660+i%2*312},key);
   });
   graph.renderTask(t,{x:refs.length?300:0,y:index*660,w:460});
  }
  function draw(){
   const b=current;b.nodes.clear();world.replaceChildren();graph.startDraw();
-  for(const asset of b.assets.values())if(!graph.renderAsset('asset:'+asset.id))assetNode(asset);
+  for(const asset of b.assets.values())if(!b.layout['asset:'+asset.id]?.deleted&&!graph.renderAsset('asset:'+asset.id))assetNode(asset);
   app.rows().forEach(taskNode);graph.renderNodes();graph.finishDraw();applyView();chrome();
  }
  function render(thread){
@@ -235,8 +235,45 @@ export function mountCanvas(app){
   const key='task:'+id;b.layout[key]={x,y,w:460};save(b,{[key]:b.layout[key]});close();
   b.view.x=surface.clientWidth/2-(x+230)*b.view.zoom;b.view.y=72-y*b.view.zoom;applyView();rememberView();
  }
- function remove(){const keys=graph.selectionGroup([...current.selected]),before=snapshot(keys);for(const k of keys){current.layout[k].hidden=true;paint(k);}clearSelection();edit(before);}
- const commands={select:()=>{mode='select';chrome();},box:()=>{mode='box';chrome();},upload:()=>{if(app.requireUser())$('#board-files').click();},compose:()=>graph.newImage(),undo:()=>history('undo','redo'),redo:()=>history('redo','undo'),remove,minus:()=>zoomAt(center(),1/1.2),plus:()=>zoomAt(center(),1.2),reset:()=>zoomAt(center(),1/current.view.zoom),fit};
+ function remove(keys=[...current.selected]){
+  const b=current,targets=graph.selectionGroup(keys).filter(key=>b.nodes.has(key)&&!b.layout[key]?.hidden);
+  if(!targets.length||document.querySelector('dialog[open]'))return;
+  const dialog=element('dialog','graph-delete-dialog');
+  const title=element('h2','',targets.length===1?'删除这个节点？':'删除 '+targets.length+' 个节点？');
+  title.id='delete-node-title';dialog.setAttribute('aria-labelledby',title.id);
+  const description=element('p','','删除后将从画布和个人空间清理所选内容，此操作无法撤销。');
+  const error=element('p','inline-error');error.setAttribute('role','alert');
+  const actions=element('div','dialog-button-row');
+  const cancel=button('取消',()=>dialog.close(),'secondary');
+  const confirm=button('删除',async()=>{
+   cancel.disabled=true;confirm.disabled=true;error.textContent='';
+   try{
+    if(!live(b))throw Error('画布已关闭。');
+    await flush(b);
+    const data=await queued(b,()=>app.api(path(b),{method:'DELETE',body:{keys:targets}}));
+    if(!live(b)){dialog.close();return;}
+    Object.assign(b.layout,data.layout);
+    for(const id of data.assetIds)b.assets.delete(id);
+    const changed=new Set(Object.keys(data.layout));
+    for(const key of changed){
+     if(b.layout[key].deleted){b.selected.delete(key);if(current===b)removeReference(key);}
+     delete b.dirty[key];
+    }
+    const affected=step=>Object.keys(step.before).some(key=>changed.has(key));
+    b.undo=b.undo.filter(step=>!affected(step));b.redo=b.redo.filter(step=>!affected(step));
+    app.applyCanvasDeletion(data);
+    if(current===b){graph.close();draw();}
+    app.refreshStorage(false);
+    dialog.close();
+    if(data.cleanupPending)app.toast('节点已删除，服务器会继续清理文件。');
+   }catch(e){error.textContent=e.message;cancel.disabled=false;confirm.disabled=false;}
+  },'primary danger-button');
+  dialog.append(title,description,error,actions);actions.append(cancel,confirm);
+  dialog.addEventListener('cancel',e=>{if(confirm.disabled)e.preventDefault();});
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);dialog.showModal();cancel.focus();
+ }
+ const commands={select:()=>{mode='select';chrome();},box:()=>{mode='box';chrome();},upload:()=>{if(app.requireUser())$('#board-files').click();},compose:()=>graph.newImage(),undo:()=>history('undo','redo'),redo:()=>history('redo','undo'),remove:()=>remove(),minus:()=>zoomAt(center(),1/1.2),plus:()=>zoomAt(center(),1.2),reset:()=>zoomAt(center(),1/current.view.zoom),fit};
  studio.querySelectorAll('[data-board]').forEach(el=>el.onclick=commands[el.dataset.board]);
  $('#board-files').onchange=e=>{const c=worldPoint(center());importFiles(e.target.files,uploadPoint||{x:c.x-130,y:c.y-90});uploadPoint=null;e.target.value='';};
  surface.ondragover=e=>{e.preventDefault();studio.classList.add('dragging');};surface.ondragleave=()=>studio.classList.remove('dragging');
@@ -280,7 +317,7 @@ export function mountCanvas(app){
     for(const [key,n] of current.nodes){const nr=n.getBoundingClientRect();if(!n.hidden&&nr.left<=r.right&&nr.right>=r.left&&nr.top<=r.bottom&&nr.bottom>=r.top)current.selected.add(key);paint(key);}chrome();
    }
   }else if(!cancelled){
-   if(g.key){const el=current.nodes.get(g.key);if(g.append||!current.selected.has(g.key)||current.selected.size===1)select(g.key,g.append);if(adding&&el.asset){if(current.selected.has(g.key))choose(el,g.append);else{referenceVersion++;removeReference(g.key);}}else if(!g.append)graph.inspect(g.key);}
+   if(g.key){const el=current.nodes.get(g.key);if(g.append||!current.selected.has(g.key)||current.selected.size===1)select(g.key,g.append);if(adding&&el.asset){if(current.selected.has(g.key))choose(el,g.append);else{referenceVersion++;removeReference(g.key);}}else if(!g.append)graph.activate(g.key,e);}
    else{clearSelection();close();graph.close();}
   }
  }
@@ -291,7 +328,7 @@ export function mountCanvas(app){
   if(e.key==='Escape'){close();clearSelection();}
   if((e.key==='Delete'||e.key==='Backspace')&&current.selected.size){e.preventDefault();remove();}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?commands.redo():commands.undo();}
-  if(e.key==='Enter'&&e.target.matches('.node')){const key=e.target.dataset.key;select(key,e.shiftKey);if(!e.shiftKey)graph.inspect(key);}
+  if(e.key==='Enter'&&e.target.matches('.node')){e.preventDefault();const key=e.target.dataset.key;select(key,e.shiftKey);if(!e.shiftKey)graph.activate(key);}
  });
  function forget(id){const b=boards.get(id);if(b)clearTimeout(b.timer);boards.delete(id);}
  function reset(){graph.reset();for(const id of boards.keys())forget(id);current=null;referenceVersion++;panel.hidden=true;}

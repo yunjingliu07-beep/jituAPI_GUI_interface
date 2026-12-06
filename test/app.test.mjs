@@ -267,7 +267,14 @@ test('canvas uploads, layout patches, ownership, quota and deletion',async()=>{
  assert.deepEqual(Buffer.from(await (await a.req(path+'/'+assetId)).arrayBuffer()),PNG);
  const ownerCookie=a.getCookie();await login(a,'other@example.com');
  assert.equal((await a.req(path)).status,404);assert.equal((await a.req(path+'/'+assetId)).status,404);
+ assert.equal((await a.req(path,{keys:[key]},{method:'DELETE'})).status,404);
  a.setCookie(ownerCookie);
+ const deleted=await a.req(path,{keys:[key]},{method:'DELETE'});
+ assert.equal(deleted.status,200);
+ assert.deepEqual((await deleted.json()).layout[key],{deleted:true,hidden:true});
+ assert.equal(a.env.BUCKET.objects.size,0);
+ assert.equal((await a.req(path+'/'+assetId,form)).status,404);
+ assert.deepEqual((await (await a.req(path)).json()).assets,[]);
  assert.equal((await a.req('/api/conversations/'+id,undefined,{method:'DELETE'})).status,200);
  assert.equal(a.env.BUCKET.objects.size,0);
  assert.equal((await a.req(path+'/'+assetId)).status,404);

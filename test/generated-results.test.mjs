@@ -142,3 +142,43 @@ test('overlapping save attempts share the account lease and produce one file and
   const manifest=JSON.parse(a.db.raw.prepare('SELECT result_files FROM tasks WHERE id=?').get(task.id).result_files);assert.equal(manifest.length,1);assert.equal(manifest[0].size,PNG.length);
  }finally{mock.restore();a.db.raw.close();}
 });
+
+test('canvas deletion removes only selected result files, prevents stale restoration, and retries physical cleanup',async()=>{
+ const a=await setup(),native=globalThis.fetch;
+ try{
+  globalThis.fetch=async()=>Response.json({id:'canvas-results',data:[{b64_json:PNG.toString('base64')},{b64_json:PNG.toString('base64')}]});
+  const task=await a.create({...input,prompt:'delete only the chosen image',n:2});
+  const board='/api/canvas/'+task.conversationId;
+  const primary='node:'+task.idempotencyKey,second='task:'+task.idempotencyKey+':1',draft='node:'+crypto.randomUUID();
+  const node={x:130,y:90,w:300,kind:'image',title:'draft',prompt:'draft',inputs:[primary]};
+  const original={...node,request:task.idempotencyKey,inputs:[]};
+  assert.equal((await a.req(board,{method:'PATCH',body:{[primary]:original,[draft]:node}})).status,200);
+
+  const originalDelete=a.bucket.delete;
+  a.bucket.delete=async()=>{throw Error('disk temporarily offline');};
+  const removedFirst=await (await a.req(board,{method:'DELETE',body:{keys:[primary]}})).json();
+  assert(removedFirst.cleanupPending);
+  assert.deepEqual(removedFirst.layout[primary],{deleted:true,hidden:true});
+  assert.deepEqual(removedFirst.layout[draft].inputs,[]);
+  assert.deepEqual(removedFirst.tasks[0].deletedImages,[0]);
+  assert.deepEqual(removedFirst.tasks[0].savedImages.map(image=>image.index),[1]);
+  assert.equal((await a.req('/api/tasks/'+task.id+'/images/0')).status,404);
+  assert.equal((await a.req('/api/tasks/'+task.id+'/images/1')).status,200);
+  assert.equal(a.bucket.objects.size,2);
+
+  a.bucket.delete=originalDelete;
+  assert.equal((await (await a.req('/api/storage')).json()).pendingCleanup,false);
+  assert.equal(a.bucket.objects.size,1);
+  assert.equal((await a.req(board,{method:'PATCH',body:{[primary]:original,[draft]:node}})).status,200);
+  const {layout}=await (await a.req(board)).json();
+  assert.deepEqual(layout[primary],{deleted:true,hidden:true});
+  assert.deepEqual(layout[draft].inputs,[]);
+
+  const removedLast=await (await a.req(board,{method:'DELETE',body:{keys:[second]}})).json();
+  assert.deepEqual(removedLast.removedTaskIds,[task.id]);
+  assert.equal(a.bucket.objects.size,0);
+  assert.equal((await a.req('/api/tasks/'+task.id)).status,404);
+  const staleSubmit=await a.req('/api/tasks',{body:{...input,conversationId:task.conversationId,n:2},headers:{'x-jitu-key':key,'idempotency-key':task.idempotencyKey}});
+  assert.equal(staleSubmit.status,404);
+ }finally{globalThis.fetch=native;a.db.raw.close();}
+});

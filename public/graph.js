@@ -1,6 +1,7 @@
 import {mountGraphNav} from './graph-nav.js';
 import {editAuxNode} from './node-assistant.js';
 import {openMediaTools} from './media-tools.js';
+import {mountPrompt} from './prompt-editor.js';
 import {imageResolutions,resolutionLabel} from './parameters.js';
 
 const labels={text:'文本',image:'图片',video:'视频',audio:'音频',script:'脚本',group:'分组'};
@@ -13,7 +14,7 @@ const button=(text,action)=>{const item=el('button','',text);item.type='button';
 const isNode=key=>key.startsWith('node:');
 const valueOf=t=>'task:'+(t.idempotencyKey||t.id);
 const validMedia=m=>m&&/^\/api\/(?:canvas\/[\da-f-]{36}\/[\da-f-]{36}|tasks\/[\da-f-]{36}\/(?:images\/\d+|references\/\d+|video))$/.test(m.url);
-const taskMedia=(t,index=0)=>t?.status==='succeeded'?{url:'/api/tasks/'+t.id+(t.mode==='video'?'/video':'/images/'+index),type:t.mode==='video'?'video/mp4':t.savedImages?.find(file=>file.index===index)?.type||'image/png',name:t.prompt.slice(0,50)}:null;
+const taskMedia=(t,index=0)=>t?.status==='succeeded'&&!t.deletedImages?.includes(index)?{url:'/api/tasks/'+t.id+(t.mode==='video'?'/video':'/images/'+index),type:t.mode==='video'?'video/mp4':t.savedImages?.find(file=>file.index===index)?.type||'image/png',name:t.prompt.slice(0,50)}:null;
 function normalizeMedia(input){if(!validMedia(input))throw Error('此素材暂时无法读取。');return input;}
 
 export function mountGraph(h){
@@ -183,20 +184,25 @@ export function mountGraph(h){
      const prev=snap([key]),current=ensure(key);current.inputs=current.inputs.filter(input=>input!==src);commit(prev);
     }));
    }
+   const mentioned=new Set(node.inputs);
    for(const {key:src,name} of node.mentions||[]){
-    if(node.inputs.includes(src)||box(src)?.hidden)continue;
+    if(mentioned.has(src)||box(src)?.hidden)continue;
+    mentioned.add(src);
     const item=inputMedia(src);if(!item)continue;
     tiles.push(inputTile({title:name},item,()=>{
-     prompt.value=prompt.value.split(name).join('');savePrompt((record(key).mentions||[]).filter(ref=>ref.name!==name));
+     draft.removeReference(src,name);savePrompt();
     }));
    }
    inputList.replaceChildren(...tiles,add);inputList.scrollLeft=scroll;
   }
-  panel.addEventListener('referenceschange',renderInputs);
+  panel.addEventListener('referenceschange',()=>{renderInputs();draft.refreshImages();});
   panel.append(inputList);
-  const prompt=el('textarea','graph-editor-prompt');prompt.maxLength=10000;prompt.rows=7;
-  prompt.setAttribute('aria-label','提示词');prompt.setAttribute('autocomplete','off');
-  prompt.placeholder=(video?'描述画面如何运动':'描述想生成的画面')+'，输入 @ 引用画布图片…';prompt.value=n.prompt;
+  const prompt=el('div','graph-editor-prompt');
+  const draft=mountPrompt(prompt,{
+   value:n.prompt,mentions:n.mentions||[],placeholder:(video?'描述画面如何运动':'描述想生成的画面')+'，输入 @ 引用画布图片…',
+   resolveImage:src=>{const item=box(src)&&!box(src).hidden&&inputMedia(src);return item?.preview||item?.url;},
+   onChange:()=>savePrompt()
+  });
   const ratio=el('div','graph-custom-ratio');ratio.hidden=settings.ratio!=='custom'||video;
   for(const [name,label] of [['customRatioWidth','宽'],['customRatioHeight','高']]){
    const field=el('label','',label),input=el('input');input.type='number';input.min='0.001';input.max='10000';input.step='any';input.value=settings[name];
@@ -256,24 +262,29 @@ export function mountGraph(h){
    item.scrollIntoView({block:'nearest'});
   }
   function mentionAtCaret(){
-   if(prompt.selectionStart!==prompt.selectionEnd)return null;
-   const end=prompt.selectionStart,match=/[@＠]([^@＠\n，。！？、；]*)$/u.exec(prompt.value.slice(0,end));
-   return match?{start:match.index,end,query:match[1]}:null;
+   const {start,end}=draft.selection();
+   if(start!==end)return null;
+   const {value,mentions}=draft.read();
+   const from=mentions.reduce((offset,ref)=>ref.start+ref.name.length<=end?Math.max(offset,ref.start+ref.name.length):offset,0);
+   const match=/[@＠]([^@＠\n，。！？、；]*)$/u.exec(value.slice(from,end));
+   return match?{start:from+match.index,end,query:match[1]}:null;
   }
-  function savePrompt(extra){
+  function savePrompt(){
    const previous=box(key).mentions||[];
-   const mentions=(extra||box(key).mentions||[]).filter(item=>prompt.value.includes(item.name));
-   change(key,{prompt:prompt.value,mentions},false);
-   if(mentions.length!==previous.length||mentions.some((ref,i)=>ref!==previous[i]))renderInputs();
-   const summary=b().nodes.get(key)?.querySelector('.graph-prompt');if(summary)summary.textContent=prompt.value;
+   const {value,mentions}=draft.read();
+   change(key,{prompt:value.slice(0,draft.maxLength),mentions:mentions.slice(0,80)},false);
+   if(mentions.length!==previous.length||mentions.some((ref,i)=>ref.key!==previous[i]?.key||ref.name!==previous[i]?.name))renderInputs();
+   const summary=b().nodes.get(key)?.querySelector('.graph-prompt');if(summary)summary.textContent=value;
   }
   function pickImage(item,selection){
-   if(prompt.value.length-(selection.end-selection.start)+item.name.length>prompt.maxLength){app.toast('提示词最多 10000 个字符。');return;}
-   const mentions=box(key).mentions||[];
-   if(mentions.length>=80&&!mentions.some(ref=>ref.key===item.key)){app.toast('此提示词引用的素材已达上限。');return;}
-   prompt.setRangeText(item.name,selection.start,selection.end,'end');
-   savePrompt([...mentions.filter(ref=>ref.key!==item.key),{key:item.key,name:item.name}]);
-   prompt.focus({preventScroll:true});
+   const {mentions}=draft.read();
+   if(mentions.length>=80&&!mentions.some(ref=>ref.start>=selection.start&&ref.start+ref.name.length<=selection.end)){
+    app.toast('此提示词引用的素材已达上限。');return;
+   }
+   if(!draft.replace(selection.start,selection.end,item.name,{key:item.key,name:item.name})){
+    app.toast('提示词最多 10000 个字符。');return;
+   }
+   savePrompt();
   }
   function showAssets(selection,focus=false){
    const query=selection.query.trim().toLocaleLowerCase();
@@ -283,7 +294,7 @@ export function mountGraph(h){
   }
   const mention=button('@',()=>{
    if(popup?.trigger===mention){dismiss();return;}
-   showAssets(mentionAtCaret()||{start:prompt.selectionStart,end:prompt.selectionEnd,query:''},true);
+   showAssets(mentionAtCaret()||{...draft.selection(),query:''},true);
   });
   mention.className='graph-mention';mention.title='引用画布图片';mention.setAttribute('aria-label',mention.title);
   mention.setAttribute('aria-haspopup','listbox');mention.setAttribute('aria-expanded','false');
@@ -324,7 +335,8 @@ export function mountGraph(h){
    const entries=shortcuts?[]:[{label:'从画布选择输入',apply:pickInputs},{label:'切换 API',apply:()=>document.querySelector('#header-key').click()}];
    if(!video){
     for(const [label,text] of [['角色三视图','生成同一角色的正面、侧面和背面三视图。'],['多机位九宫格','保持主体和场景一致，生成九宫格的不同机位视角。']]){
-     entries.push({label,apply:()=>{if(prompt.value.endsWith('/'))prompt.value=prompt.value.slice(0,-1);prompt.value=(prompt.value+'\n'+text).trimStart().slice(0,prompt.maxLength);savePrompt();prompt.focus();}});
+     entries.push({label,apply:()=>{const value=draft.read().value,start=value.endsWith('/')?value.length-1:value.length;
+      draft.replace(start,value.length,(start?'\n':'')+text);savePrompt();}});
     }
     entries.push({label:'局部重绘 · 上传 PNG 遮罩',apply:()=>mask.click()});
     if(maskFiles.has(key))entries.push({label:'移除遮罩',apply:()=>{maskFiles.delete(key);mask.value='';showMask();}});
@@ -339,7 +351,7 @@ export function mountGraph(h){
    const selection=mentionAtCaret();
    if(selection&&(popup?.asset||e.data?.includes('@')||e.data?.includes('＠')))showAssets(selection);
    else if(popup?.asset)dismiss();
-   else if(!video&&prompt.value.endsWith('/'))openTools(true);
+   else if(!video&&draft.read().value.endsWith('/'))openTools(true);
   });
   prompt.addEventListener('compositionend',()=>{const selection=mentionAtCaret();if(selection)showAssets(selection);});
   panel.addEventListener('keydown',e=>{
@@ -371,7 +383,7 @@ export function mountGraph(h){
   function place(){
    if(panel.hidden)return;
    const point=anchor();
-   if(!point||box(key).hidden){close();return;}
+   if(!point||box(key)?.hidden){close();return;}
    if(!offset){
     const below=point.bottom+14,above=point.y-panel.offsetHeight-14;
     const right=point.right+14;
@@ -439,7 +451,7 @@ export function mountGraph(h){
  }
  function sourceText(key){const n=record(key);return n?.kind==='text'?n.prompt:'';}
  function nextTo(key,width){
-  const source=box(key),point={x:source.x+source.w+64,y:source.y};
+  const source=box(key),origin=source?.deleted?{...center(),w:0}:source,point={x:origin.x+origin.w+64,y:origin.y};
   const obstacles=[...b().nodes].filter(([k,node])=>!node.hidden&&box(k).kind!=='group')
    .map(([k,node])=>({...box(k),height:Math.max(120,node.offsetHeight)}));
   // Use a horizontal row so results arriving later can grow without covering earlier ones.
@@ -548,6 +560,7 @@ export function mountGraph(h){
     }
    }else{
     v.src=m.url;v.controls=true;v.preload='metadata';v.playsInline=true;body.append(v);
+    if(t?.status==='succeeded')v.onclick=e=>activate(key,e);
     v.onerror=()=>{if(!body.querySelector('.graph-media-retry')){const retry=button('重新加载视频',()=>{retry.remove();v.load();});retry.className='graph-media-retry';body.append(retry);}};
    }
   }
@@ -560,13 +573,13 @@ export function mountGraph(h){
  function renderTask(t,pos){
   const key=valueOf(t);legacyTasks.set(key,t);
   b().layout[key] ||= pos;
-  renderNode(key,record(key),t);
+  if(!b().layout[key].deleted&&!t.deletedImages?.includes(0))renderNode(key,record(key),t);
  }
  function ownerKey(t){if(!t.idempotencyKey)return;return Object.keys(b()?.layout||{}).find(k=>k!==valueOf(t)&&!variants.has(k)&&box(k)?.request===t.idempotencyKey);}
  function renderNodes(){
   variants.clear();
   for(const [key,n] of Object.entries(b().layout)){
-   if(!isNode(key)||!n.kind)continue;
+   if(!isNode(key)||!n.kind||n.deleted)continue;
    const t=task(n.request);
    if(!n.generatedFrom||t)renderNode(key,n,t);
   }
@@ -576,7 +589,7 @@ export function mountGraph(h){
    if(!base)continue;
    for(let index=1;index<(t.resultCount||t.n||1);index++){
     const key=valueOf(t)+':'+index;
-    if(base.hidden&&!box(key))continue;
+    if(t.deletedImages?.includes(index)||box(key)?.deleted||base.hidden&&!base.deleted&&!box(key))continue;
     const {kind,prompt,settings,inputs,mentions}=base;
     const data={kind,prompt,settings,inputs,mentions,title:'图片作品 '+(index+1),media:taskMedia(t,index)};
     variants.set(key,{data,task:t,index});
@@ -606,7 +619,7 @@ export function mountGraph(h){
   drawer?.dispatchEvent(new Event('referenceschange'));overlay();
  }
  function overlay(){
-  if(frame)return;frame=requestAnimationFrame(()=>{frame=0;if(!b())return;editorPosition?.();updateDownload();nav.map();if(!paths||paths.parentNode!==world){
+  if(frame)return;frame=requestAnimationFrame(()=>{frame=0;if(!b())return;editorPosition?.();nav.map();if(!paths||paths.parentNode!==world){
    paths=document.createElementNS('http://www.w3.org/2000/svg','svg');paths.classList.add('graph-lines');world.prepend(paths);
   }paths.replaceChildren();
   function line(a,z,lit){
@@ -656,6 +669,7 @@ export function mountGraph(h){
   }else{
    entry('编辑'+labels[n.kind],()=>inspect(key));
    const m=media(key);
+   if(validMedia(m))entry('下载',()=>downloadMedia(m));
    if(m?.type.startsWith('image/'))entry('图像编辑与宫格切分',()=>tools([key],'edit'));
    if(m?.type.startsWith('video/')){entry('截帧与片段裁取',()=>tools([key],'trim'));entry('视频解析',()=>aux(key,'analysis'));}
    if(keys.length>1){
@@ -668,7 +682,7 @@ export function mountGraph(h){
   entry('重命名',async()=>{const title=await nameDialog('节点名称',n.title);if(title)change(key,{title});});
   entry('复制',()=>{clipboard=copy(keys);app.toast('已复制节点，可切换画布后粘贴');});
   entry('创建副本 · 保留连接',()=>insert(copy(keys,true),{x:n.x+n.w+52,y:n.y+32},true));
-  entry('移出画布',()=>h.remove());nav.menu(x,y,items);
+  entry('删除',()=>h.remove(keys));nav.menu(x,y,items,n.title);
  }
  async function copyFiles(items,board){
   const mapped=new Map(),aliases={};
@@ -722,11 +736,12 @@ export function mountGraph(h){
  function historyItems(){
   return app.allTasks().filter(t=>t.status==='succeeded').sort((a,b)=>b.createdAt-a.createdAt).flatMap(t=>Array.from({length:t.mode==='video'?1:t.resultCount||t.n||1},(_,i)=>{
    const m=taskMedia(t,i);
+   if(!m)return null;
    return {label:t.prompt+(i?' · '+(i+1):''),detail:new Date(t.createdAt*1000).toLocaleString(),...m,
     action:async()=>{const board=b(),p=center();const file=await app.api(m.url,{blob:true});const item=await persistFile(board,new File([file],m.name,{type:file.type}),p);if(board===b())h.draw();return item;},
     download:async()=>{const file=await app.api(m.url,{blob:true});const url=URL.createObjectURL(file);app.download(url,'image-meow-'+t.id+'-'+(i+1)+'.'+file.type.split('/')[1]);setTimeout(()=>URL.revokeObjectURL(url),1000);}
    };
-  }));
+  }).filter(Boolean));
  }
  async function paste(p){
   if(!clipboard?.length||!app.requireUser())return;
@@ -803,26 +818,27 @@ export function mountGraph(h){
   const m=taskMedia(t,index);if(!m)return;const n=Object.values(b().layout).find(v=>v.request===t.idempotencyKey)||box(valueOf(t))||center();
   const k=create('image',{x:n.x+(n.w||300)+50,y:n.y},{title:'基于作品创作',media:m});inspect(k);
  }
- const downloadButton=document.querySelector('#download-selection');
- function downloadItems(){return selected().map(media).filter(validMedia);}
- function updateDownload(){downloadButton.disabled=!downloadItems().length;}
- downloadButton.onclick=act(async ()=>{
-  const items=downloadItems(),results=await Promise.allSettled(items.map(async item=>{
-   const result=/^\/api\/tasks\/([\da-f-]{36})\/(images\/(\d+)|video)$/.exec(item.url);
-   if(result&&item.type.startsWith('video/')){app.download(item.url+'?download','image-meow-'+result[1]+'.mp4');return;}
-   if(!result){app.download(item.url,item.name||'image-meow');return;}
-   const blob=await app.api(item.preview||item.url,{blob:true}),url=URL.createObjectURL(blob);
-   const ext=blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]||'png';
-   app.download(url,`image-meow-${result[1]}-${Number(result[3])+1}.${ext}`);
-   setTimeout(()=>URL.revokeObjectURL(url),1000);
-  }));
-  const failure=results.find(result=>result.status==='rejected');if(failure)throw failure.reason;
- });
+ function activate(key,event){
+  const item=media(key);
+  if(picking||!item||!/^\/api\/tasks\/[a-f0-9-]{36}\/(?:images\/\d+|video)$/.test(item.url)){inspect(key);return;}
+  close();
+  const bounds=b().nodes.get(key).getBoundingClientRect();
+  context(key,event?.clientX??bounds.left+24,event?.clientY??bounds.top+36);
+ }
+ async function downloadMedia(item){
+  const result=/^\/api\/tasks\/([a-f0-9-]{36})\/(images\/(\d+)|video)$/.exec(item.url);
+  if(result&&item.type.startsWith('video/')){app.download(item.url+'?download','image-meow-'+result[1]+'.mp4');return;}
+  if(!result){app.download(item.url,item.name||'image-meow');return;}
+  const blob=await app.api(item.preview||item.url,{blob:true}),url=URL.createObjectURL(blob);
+  const ext=blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]||'png';
+  app.download(url,`image-meow-${result[1]}-${Number(result[3])+1}.${ext}`);
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }
  function onDraw(){if(boardId!==b()?.thread.id)offBoard();finishDraw();}
- return {renderNodes,renderTask,renderAsset:key=>{const n=box(key),t=task(n?.request);if(!t)return false;renderNode(key,n,t);return true;},startDraw:()=>legacyTasks.clear(),finishDraw:onDraw,overlay,owns,close,selectionGroup,pan:()=>space,inspect,runGroup,
+ return {renderNodes,renderTask,renderAsset:key=>{const n=box(key),t=task(n?.request);if(!t)return false;renderNode(key,n,t);return true;},startDraw:()=>legacyTasks.clear(),finishDraw:onDraw,overlay,owns,close,selectionGroup,pan:()=>space,inspect,activate,runGroup,
   openAdd:()=>action('add'),newImage:act(()=>{const k=create('image');inspect(k);}),more:context,
   selectedAsset:(key,append)=>{if(append){close();return;}inspect(key);},
-  reset:()=>{close();clipboard=null;wire=null;nav.close();nodeResize.disconnect();maskFiles.clear();variants.clear();legacyTasks.clear();downloadButton.disabled=true;},
+  reset:()=>{close();clipboard=null;wire=null;nav.close();nodeResize.disconnect();maskFiles.clear();variants.clear();legacyTasks.clear();},
   result:makeFromResult,
   frame:async key=>tools([key],'frame'),openAddAt:addMenu};
 }

@@ -84,8 +84,11 @@
 .graph-reference-add{display:grid;place-items:center;padding:0;color:#496052;border:1px dashed #bbc9be}
 .graph-reference-add:hover{background:#e8f1e9}
 .graph-reference-add svg{display:block;width:23px;height:23px}
-.graph-editor-prompt{width:100%;height:clamp(102px,30dvh,245px);min-height:72px;max-height:42dvh;resize:vertical;display:block;padding:8px 4px;border:0;outline-offset:0;background:#fff;color:#26382f;font-size:16px;line-height:1.65}
-.graph-editor-prompt::placeholder{color:#51645a}
+.graph-editor-prompt{position:relative;width:100%;height:clamp(102px,30dvh,245px);min-height:72px;max-height:42dvh;resize:vertical;display:block;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 4px;border:0;outline-offset:0;background:#fff;color:#26382f;font-size:16px;line-height:1.65;cursor:text}
+.graph-editor-prompt[data-empty=true]::before{position:absolute;content:attr(data-placeholder);color:#51645a;pointer-events:none}
+.graph-inline-reference{display:inline-grid;place-items:center;width:30px;height:30px;margin-inline:2px;vertical-align:middle;border-radius:6px;background:#e5ece6;cursor:default}
+.graph-inline-reference img{display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit}
+.graph-inline-reference img:not([src]){visibility:hidden}
 .graph-editor-prompt:focus-visible{outline:2px solid #74a58a;border-radius:6px}
 .graph-editor-prompt:focus:not(:focus-visible){outline:none}
 .graph-editor-tools{flex-wrap:wrap;gap:6px;border-top:1px solid #e1e8df;padding-top:10px}
@@ -132,10 +135,5 @@
 .graph-pan,.graph-pan .node{cursor:grab!important}
 #board-status{left:62px}
 .graph-picking{cursor:crosshair!important}.graph-picking .node{cursor:crosshair}
-#download-selection{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;min-height:34px;padding:5px 11px;border:1px solid #cedbd0;border-radius:8px;background:#f2f7f2;color:#305845;font-size:14px;font-weight:600;white-space:nowrap}
-#download-selection:enabled:hover{background:#e6efe7}
-#download-selection:disabled{opacity:.45}
-@media(max-width:540px){
- #download-selection{padding:5px 7px}
- .download-label{display:none}
-}
+.graph-delete-dialog .dialog-button-row{margin-top:20px}
+.graph-delete-dialog p{line-height:1.7}
