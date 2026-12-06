@@ -1,6 +1,6 @@
 # 更新日志与个人存储配额
 
-当前生产站位于腾讯云广州，正式地址为 `https://imagemeow.yoband.cn`。以下各版本的变更说明保留发布历史，维护命令中的域名使用当前生产域名；服务器迁移见 [生产迁移记录](production-migration.md)。
+香港站正式地址为 `https://imagemeow.top`。以下各版本的变更说明保留发布历史，服务器切换见[生产迁移记录](production-migration.md)。香港站迁移只导入账号，自定义配额和历史内容按新站初始状态处理。
 
 ## 更新日志
 
@@ -37,21 +37,21 @@
 
 ## Ubuntu 部署
 
-本次新增迁移 `0004_updates_storage.sql`，必须先迁移，再启动新代码。建议先按现有流程备份数据库、原图和 `/etc/image-meow/server.env`。更新代码后，使用现有安装器完成停服迁移和启动：
+旧实例升级到含 `0004_updates_storage.sql` 的版本时，使用更新脚本完成备份、迁移和启动：
 
 ```bash
 cd /opt/image-meow &&
 sudo git pull --ff-only origin main &&
-sudo bash deploy/ubuntu/install.sh imagemeow.yoband.cn
+sudo bash deploy/ubuntu/update.sh
 ```
 
-安装器保留现有配置和 HTTPS 配置。不要重新生成 `API_VAULT_KEY`。启动时将按上述规则清理已经超额的旧会话；其他账号与未超额的数据保留。
+更新脚本保留既有配置、HTTPS 和 `API_VAULT_KEY`。启动时将按上述规则清理已经超额的旧会话；其他账号与未超额的数据保留。
 
 检查：
 
 ```bash
 systemctl is-active image-meow
-curl --fail --silent --show-error https://imagemeow.yoband.cn/api/updates
+curl --fail --silent --show-error https://imagemeow.top/api/updates
 ```
 
 然后登录网站：应能看到更新弹窗、侧栏更新日志入口、账号页的容量信息。关闭更新弹窗后刷新，不应重复提示；清理通知在确认前保持可见。匿名 `curl` 不能访问 `/api/storage`，须通过登录后的浏览器验证。

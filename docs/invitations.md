@@ -16,19 +16,19 @@
 
 ## Ubuntu 首次上线
 
-当前生产站已迁移至腾讯云广州，地址为 `https://imagemeow.yoband.cn`；迁移保留原有站长、管理员和邀请码数据，不需要重新初始化站长。以下步骤用于首次引入本功能，日常更新按 [部署指南](ubuntu-deployment.md#文件位置与维护) 执行。
+香港站使用 `https://imagemeow.top`。账号快照保留已存在的站长与管理员，已有站长可以直接登录，邀请码需在香港站重新生成。仅在没有导入站长的全新实例执行下方的站长设置。日常更新见[部署指南](ubuntu-deployment.md#文件位置与维护)。
 
-先合并本功能的 GitHub PR，再按现有维护流程备份数据库、参考图与 `/etc/image-meow/server.env`。在服务器运行：
+对还未应用该功能数据库迁移的现有实例，在服务器运行：
 
 ```bash
 cd /opt/image-meow &&
 sudo git pull --ff-only origin main &&
-sudo bash deploy/ubuntu/install.sh imagemeow.yoband.cn
+sudo bash deploy/ubuntu/update.sh
 ```
 
-安装器会短暂停服、应用迁移并重启，保留既有环境变量及 HTTPS 配置。不要只重启服务跳过数据库迁移。
+更新脚本会停服、备份、迁移和重启，并保留既有环境变量及 HTTPS 配置。
 
-随后仅在服务器终端设置首位站长。将下面邮箱换成**本站已经注册的账号邮箱**：
+空站需要设置首位站长时，在服务器终端运行，将邮箱换成**本站已经注册的账号邮箱**：
 
 ```bash
 sudo -u image-meow env DATA_DIR=/var/lib/image-meow /usr/bin/node server/set-owner.mjs owner@example.com

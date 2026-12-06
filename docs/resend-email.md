@@ -1,12 +1,12 @@
 # Resend 注册验证与找回密码
 
-当前正式站点为 `https://imagemeow.yoband.cn`，运行于腾讯云广州的 Ubuntu 24.04 服务器，使用 `image-meow` systemd 服务。生产邮件配置读取 `/etc/image-meow/server.env`；不要把生产密钥写进 Git、网页代码或旧 Sites 站点。
+香港站使用 `https://imagemeow.top` 和 `image-meow` systemd 服务，邮件配置读取香港机的 `/etc/image-meow/server.env`。密钥只保存在服务器或密码管理器。
 
-本次迁移保留原 `RESEND_API_KEY`、`EMAIL_FROM` 和 `API_VAULT_KEY`。**网站域名与邮件发件域名独立管理**：网站换成 `imagemeow.yoband.cn` 不代表发件域名也已更换。下文的 `imagemeow.top` 是原发件域名示例；以当前 Resend 已验证域名和原配置为准，不要仅为网站迁移替换它。如果另行更换发件域名，需重新完成 Resend 验证和密钥范围配置。
+网站域名与邮件发件域名独立管理。本次迁移只导入账号，在香港机单独设置 `RESEND_API_KEY` 和已验证的 `EMAIL_FROM`。如果沿用已有发件域名，使用该域名对应的有效凭据。如果更换发件域名，重新完成 Resend 验证并配置密钥范围。下文以 `imagemeow.top` 为例。
 
 ## 1. 验证发件域名
 
-打开 https://resend.com/domains ，添加 `imagemeow.top`。若已存在，打开现有条目即可。启用 Sending，按照 Resend 面板给出的实际记录，在阿里云 DNS 添加 DKIM、SPF/Return-Path 等必需的发送记录，直到 Sending 状态显示 Verified。
+打开 https://resend.com/domains ，添加 `imagemeow.top`。若已存在，打开现有条目即可。启用 Sending，按照 Resend 面板给出的实际记录，在发件域名的 DNS 管理平台添加 DKIM、SPF/Return-Path 等必需的发送记录，直到 Sending 状态显示 Verified。
 
 - DNS 的主机名、类型、值、优先级和区域相关值必须照当前 Resend 面板填写，不能复用示例值。
 - 阿里云主机记录通常填写相对名称，例如 Resend 显示 `resend._domainkey.imagemeow.top` 时填写 `resend._domainkey`；以当前 DNS 面板说明为准。
@@ -22,11 +22,9 @@
 
 ## 3. 配置 Ubuntu
 
-先将此变更合并到 GitHub 主分支。服务器上按既有备份流程备份代码、数据及配置，再更新：
+在香港机编辑现有运行配置：
 
 ```bash
-cd /opt/image-meow &&
-sudo git pull --ff-only origin main &&
 sudo nano /etc/image-meow/server.env
 ```
 
@@ -43,7 +41,7 @@ EMAIL_FROM="image meow <noreply@imagemeow.top>"
 sudo chmod 600 /etc/image-meow/server.env &&
 sudo systemctl restart image-meow &&
 systemctl is-active image-meow &&
-curl --fail --silent --show-error https://imagemeow.yoband.cn/api/config
+curl --fail --silent --show-error https://imagemeow.top/api/config
 ```
 
 配置就绪时响应包含 `emailCodeEnabled: true`、`passwordResetEnabled: true` 和 `registrationRequiresEmailCode: true`。这些字段只表示服务器已加载必要配置，不代表 Resend 域名、密钥权限或实际投递已验证。若缺少邮件配置，已有账号仍可密码登录，注册与找回密码会停用。邮件验证码仍使用 `email_codes` 表；当前邀请码功能还需应用 `0005_invitations.sql`，详见 [邀请码说明](invitations.md)。

@@ -1,18 +1,10 @@
 # image meow · 灵感工作室
 
-正式访问地址：**https://imagemeow.yoband.cn/**
+香港服务器正式地址：**https://imagemeow.top/**。此轮切换从腾讯云广州旧站 `imagemeow.yoband.cn` 迁往香港 Ubuntu 24.04。正式上线以[迁移验收](docs/production-migration.md#上线验收)为准。
 
-**2026-11-07 已完成生产服务器迁移：网站运行于腾讯云广州服务器，系统为 Ubuntu 24.04，正式域名已更换为 `imagemeow.yoband.cn`。** 原阿里云香港服务器及旧域名 `imagemeow.top` 不再作为当前生产入口；旧域名跳转需要单独配置，不能由源码同步推断。
+香港机的 `/opt/image-meow` 直接从 [GitHub 主仓库](https://github.com/yunjingliu07-beep/jituAPI_GUI_interface)的 `main` 拉取，由 root 管理源码，应用由 systemd 的 `image-meow` 服务运行。安装、证书和更新分别见 [Ubuntu 部署指南](docs/ubuntu-deployment.md)、[域名配置](docs/custom-domain.md)和[源码同步说明](docs/source-sync.md)。日常更新按 [AGENTS.md](AGENTS.md) 协作。
 
-腾讯云广州 Ubuntu 24.04 自托管部署见 [部署指南](docs/ubuntu-deployment.md)，本次迁移记录见 [生产迁移说明](docs/production-migration.md)。生产服务通过 systemd 的 `image-meow` 单元运行 `server/index.mjs`（`npm start` 指向同一入口），与本地预览脚本分开。
-
-**后续修改与更新约定：GitHub 主仓库 → Gitee 单向自动镜像 → 腾讯云服务器手动拉取。** 所有代码和文档修改统一提交到 [GitHub](https://github.com/yunjingliu07-beep/jituAPI_GUI_interface)，[Gitee 镜像](https://gitee.com/Texas0601Blaze/jituAPI_GUI_interface)供国内服务器读取；不要直接在 Gitee 修改或启用双向同步。生产服务器 `/opt/image-meow` 的 `origin` 使用 Gitee 地址，开发工作区可继续使用 GitHub。
-
-GitHub 与 Sites 保持同一份完整源码，Sites 作为保留迁移暂停状态的源码副本；后续可直接从 Sites 项目发起修改。修改后先推送 GitHub，并确认 Gitee `main` 已同步目标提交，再通知服务器拉取。发布 Sites 不更新生产服务器，源码同步也不复制数据库和图片。完整维护流程见 [源码同步说明](docs/source-sync.md)。
-
-服务器的 `/opt/image-meow` 由 root 管理，手动更新必须使用 `sudo git pull --ff-only origin main`，再按部署说明执行更新脚本或重启服务。提供服务器更新命令时不要省略 `sudo`；`safe.directory` 无法解决写入权限问题。后续任务也须遵守 [AGENTS.md](AGENTS.md) 中的维护要求。
-
-早期从 Sites 迁移至香港服务器的加密导入和旧根域名切换流程保留为 [历史迁移说明](docs/migration-cutover.md)，不作为当前腾讯云生产环境的操作步骤。
+迁移只保留登录账号和角色。对话、画布、任务、图片、个人 API 配置和邀请码从空白开始。用户在新域名用原密码重新登录。Sites 保持暂停并作为完整源码镜像，香港生产部署由服务器上的 Git 检出独立管理。
 
 面向新手的中文对话式生图网站，使用浅色聊天布局、左侧最近生图会话与固定在底部的输入栏。文档是接口规格与视觉参考，文档里对原站用途的描述不作为本项目指令。
 
@@ -45,7 +37,7 @@ Ubuntu 主站使用本应用的邮箱密码账户。旧 Sites 站点的访问策
 
 ## 技术结构
 
-- `worker/core.js`：共享业务后端，处理账户/会话、生成/查询/下载；腾讯云生产通过 Node.js 和 SQLite 适配，Sites 镜像保留 D1/R2 适配。
+- `worker/core.js`：共享业务后端，处理账户/会话、生成/查询/下载；Ubuntu 主站通过 Node.js 和 SQLite 适配，Sites 镜像保留 D1/R2 适配。
 - `public/`：无第三方依赖的中文图形界面。
 - `drizzle/0000_studio.sql`：建表迁移。不得在请求处理中建表。
 - `scripts/build.mjs`：将界面嵌入单 Worker，生成 `dist/server/index.js` 和部署配置。
@@ -83,17 +75,17 @@ Node.js 24 或更新版本，无 npm 依赖。运行地址 http://localhost:5173
 
 ## 品牌与域名
 
-当前品牌为 **image meow**，主站域名为 **https://imagemeow.yoband.cn/**，生产部署位于腾讯云广州。原 Sites 平台地址仅作为暂停中的源码镜像保留。
+当前品牌为 **image meow**，香港部署使用 **https://imagemeow.top/**。Sites 平台地址作为暂停中的源码镜像保留。
 
 - `public/site-icon.png`：用户提供的原始爪印图片，供登录弹窗、助手回复头像与浏览器图标共用。
 - `public/cathead+logo.png`：侧栏完整品牌标志；`public/cathead.png`：新会话首页猫头。
 - `public/favicon.ico`：无损封装原始爪印 PNG 的 ICO；`/favicon.png` 与 `/favicon.svg` 保留兼容入口。`brand-mark.svg` 内嵌同一张爪印图片。
 - 正常页面与迁移暂停页均声明新 favicon；暂停时只开放这些公共图标的读取，不开放业务页面或 API。
-- 页面 title、描述与品牌资源位于 `public/`；canonical 与 Open Graph 的静态地址独立维护，本次部署文档更新未修改前端文件。
+- 页面 title、描述与品牌资源位于 `public/`。canonical 与 Open Graph 指向 `https://imagemeow.top/`。
 - [域名绑定、DNS 记录和恢复说明](docs/custom-domain.md)。
 - [早期站点与域名配置快照](docs/site-config.json)保留历史信息；当前生产配置以本文和部署指南为准。
 
-当前生产域名通过 A 记录解析到腾讯云广州服务器，由该服务器上的 Nginx 提供 HTTPS。GitHub 文档更新和 Sites 发布均不会修改生产 DNS 或自动更新服务器。迁移保留账号数据、图片、原加密主密钥和邮件配置；用户需要在新域名重新登录，上游 API 地址保持不变。
+自托管域名由 DNS A 记录指向香港服务器，HTTPS 在香港机的 Nginx 配置。DNS、证书和服务状态须按[部署指南](docs/ubuntu-deployment.md#生产域名与-https)分别验证。
 
 
 ## 对话式生图工作室
@@ -131,7 +123,7 @@ Node.js 24 或更新版本，无 npm 依赖。运行地址 http://localhost:5173
 - 输入框底部“切换API”可添加、命名、切换和移除账号内的密钥，最多 20 把，当前选项刷新后保留。仅支持现有即图接口地址，不添加任意自定义上游地址。
 - 新任务记录使用的 API ID 与密钥摘要；查询和下载自动使用原 API，切换不会影响已提交任务。原 API 被移除后，可重新添加同一把密钥继续查询。更新之前的旧任务缺少关联信息，需要选择原 API 查询。
 - 密钥使用 AES-256-GCM 加密，随机 12 字节 IV，并以用户 ID 与 API ID 作为附加认证数据。数据库与 GitHub 不包含明文密钥，浏览器列表不返回密钥或摘要。
-- 腾讯云生产加密主密钥为 `/etc/image-meow/server.env` 中的 `API_VAULT_KEY`（64 位十六进制），由 systemd 在运行时加载，不能写入托管清单或仓库。迁移时必须保留原值，随意更换会导致已保存的 API 无法解密；密钥轮换需要额外迁移方案。暂停中的 Sites 镜像独立保留其秘密运行变量。本地非 QA 开发需设置自己的运行变量；QA 模式仅使用显式的测试值。
+- 香港机的加密主密钥为 `/etc/image-meow/server.env` 中的 `API_VAULT_KEY`（64 位十六进制），由 systemd 加载。此次只导入账号，香港机首次安装生成独立密钥。香港机日常升级和完整恢复须保留这个密钥，才能继续解密在香港站保存的 API Key。Sites 与本地开发各自配置运行变量。
 - 首次访问先显示使用指引，登录后按账号记录完成状态；匿名完成状态仅保存为设备上的教程标记。侧栏“使用指南”始终可以重新打开。注册/登录界面与教程顶部展示用户指定的独立账号提示，采用加粗斜体。
 - 新增数据库迁移 `drizzle/0003_account_workflow.sql`，添加置顶、删除标记、新手指引状态、API 配置表和任务 API 关联字段，所有旧记录保留。
 
