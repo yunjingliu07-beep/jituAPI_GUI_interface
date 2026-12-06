@@ -1,6 +1,7 @@
 import {mountGraphNav} from './graph-nav.js';
 import {editAuxNode} from './node-assistant.js';
 import {openMediaTools} from './media-tools.js';
+import {imageResolutions,resolutionLabel} from './parameters.js';
 
 const labels={text:'文本',image:'图片',video:'视频',audio:'音频',script:'脚本',group:'分组'};
 const newKey=()=>'node:'+crypto.randomUUID();
@@ -75,8 +76,8 @@ export function mountGraph(h){
  }
  function close(){picking=null;surface.classList.remove('graph-picking');active=null;drawer?.remove();drawer=null;revision++;}
  function field(parent,title,control){const label=el('label','graph-field');label.append(el('span','',title),control);parent.append(label);return control;}
- function option(parent,title,options,current,onchange){
-  const select=el('select');for(const value of options){const o=el('option','',value);o.value=value;select.append(o);}
+ function option(parent,title,options,current,onchange,labelFor=String){
+  const select=el('select');for(const value of options){const o=el('option','',labelFor(value));o.value=value;select.append(o);}
   select.value=String(current);select.onchange=()=>onchange(select.value);return field(parent,title,select);
  }
  function setSettings(key,updates){change(key,{settings:{...app.defaults(),...record(key).settings,...updates}},false);}
@@ -99,7 +100,7 @@ export function mountGraph(h){
    option(controls,'模型',[...new Set([...app.models(),settings.model])],settings.model,v=>setSettings(key,{model:v}));
    option(controls,'比例',['1:1','4:3','3:4','16:9','9:16','3:2','2:3','custom'],settings.ratio,v=>{setSettings(key,{ratio:v});inspect(key);});
    if(settings.ratio==='custom')for(const [k,l] of [['customRatioWidth','宽'],['customRatioHeight','高']]){const i=el('input');i.type='number';i.min='1';i.value=settings[k];i.onchange=()=>setSettings(key,{[k]:+i.value});field(controls,l,i);}
-   option(controls,'长边像素',[1024,2048,4096],settings.resolution,v=>setSettings(key,{resolution:+v}));
+   option(controls,'图片清晰度',imageResolutions,settings.resolution,v=>setSettings(key,{resolution:+v}),resolutionLabel);
    option(controls,'张数',Array.from({length:16},(_,i)=>i+1),settings.count,v=>setSettings(key,{count:+v}));
   }
   if(n.kind==='image'){

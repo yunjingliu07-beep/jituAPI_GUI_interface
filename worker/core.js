@@ -367,6 +367,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.06.2',date:'2026-12-06',title:'清晰度标签和左侧菜单',
+ changes:['生图选项和任务记录直接显示 2k、4k。','桌面端菜单移到左侧，手机端菜单从左侧滑出。']
+},{
  version:'2026.12.06.1',date:'2026-12-06',title:'节点与工作流',
  changes:['双击画布添加节点，拖动连接点传入文字和参考图。','可将创作步骤打组、保存为工作流，并从工具栏复用素材与生成历史。']
 },{

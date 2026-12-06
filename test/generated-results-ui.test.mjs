@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
+import {imageSizeLabel} from '../public/parameters.js';
 const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
 const extract=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
 const mediaHelpers=extract('const videoMode=','function toast(');
@@ -27,12 +28,26 @@ class Element{
 }
 test('saved results show personal-space retention; partial failures show the saved count and a retry action',()=>{
  const loaded=[],article=new Element();
- const context=vm.createContext({apiKey:'',apiProfiles:[],images:new Map(),inputSnapshots:new Map(),document:{createElement:()=>new Element()},runtime:()=>({}),icon:()=>'',modelName:s=>s,running:()=>false,Date,loadImage:(task,index)=>loaded.push(index),hasSavedImage:(task,index)=>task.savedImages.some(f=>f.index===index),continueConversation(){}});
+ const context=vm.createContext({apiKey:'',apiProfiles:[],images:new Map(),inputSnapshots:new Map(),document:{createElement:()=>new Element()},runtime:()=>({}),icon:()=>'',modelName:s=>s,imageSizeLabel,running:()=>false,Date,loadImage:(task,index)=>loaded.push(index),hasSavedImage:(task,index)=>task.savedImages.some(f=>f.index===index),continueConversation(){}});
  vm.runInContext(mediaHelpers+extract('const esc=','const defaults=')+extract('function renderVideoTurn','function download('),context);
  context.task=stored;context.article=article;vm.runInContext('renderTurn(task,article)',context);
  const saved=article.querySelector('.turn-response');assert.match(saved.innerHTML,/已保存到个人空间/);assert(!saved.innerHTML.includes('12 小时'));assert.equal(article.querySelector('[data-save-retry]'),null);assert.deepEqual(loaded,[0]);
  context.task={...stored,resultCount:2,n:2,resultsSaved:false,saveError:'<img src=x onerror=alert(1)>'};context.article=new Element();vm.runInContext('renderTurn(task,article)',context);
  const partial=context.article.querySelector('.turn-response');assert.match(partial.innerHTML,/已保存 1 \/ 2 张/);assert.match(partial.innerHTML,/&lt;img/);assert(!partial.innerHTML.includes('<img src=x'));assert(context.article.querySelector('[data-save-retry]').listeners.click);
+});
+
+test('saved results show 2k and 4k for older image tasks with no saved settings',()=>{
+ const context=vm.createContext({apiKey:'',apiProfiles:[],images:new Map(),inputSnapshots:new Map(),document:{createElement:()=>new Element()},runtime:()=>({}),icon:()=>'',modelName:s=>s,imageSizeLabel,running:()=>false,Date,loadImage(){},hasSavedImage:()=>true,continueConversation(){}});
+ vm.runInContext(mediaHelpers+extract('const esc=','const defaults=')+extract('function renderVideoTurn','function download('),context);
+ for(const [size,label] of [['1152x2048','2k'],['4096x3072','4k']]){
+  context.task={...stored,size};context.article=new Element();
+  vm.runInContext('renderTurn(task,article)',context);
+  const metadata=context.article.innerHTML;
+  const result=context.article.querySelector('.turn-response').innerHTML;
+  assert(metadata.includes(`<span>${label}</span>`));
+  assert(result.includes(`请求规格 ${label}`));
+  assert.doesNotMatch(metadata+result,/2048|4096/);
+ }
 });
 
 test('video results use a native player and download link without requesting an image',()=>{

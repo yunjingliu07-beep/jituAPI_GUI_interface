@@ -1,3 +1,16 @@
+const resolutionLabels = {1024:'1K',2048:'2k',4096:'4k'};
+
+export const imageResolutions = Object.keys(resolutionLabels).map(Number);
+
+export function resolutionLabel(pixels) {
+  return resolutionLabels[pixels] ?? `${pixels} 像素`;
+}
+
+export function imageSizeLabel(size) {
+  const [width,height] = size.split('x').map(Number);
+  return resolutionLabels[Math.max(width,height)] ?? `${size.replace('x',' × ')} 像素`;
+}
+
 // size is a pixel string on the API; the longest edge follows the selected clarity.
 export function requestedSize(settings) {
   const [w,h]=settings.ratio==='custom'?[Number(settings.customRatioWidth),Number(settings.customRatioHeight)]:String(settings.ratio).split(':').map(Number);

@@ -35,8 +35,6 @@
 #studio .composer-wrap{padding:0 8px}.compose-heading{display:flex;align-items:center;gap:8px;padding:9px 12px;color:#31573f}.compose-heading b{margin-right:auto}.compose-heading button{font-size:13px}.compose-heading button:last-child{font-size:20px}
 #studio .toolbar{flex-wrap:wrap}#studio .composer-note{font-size:12px;margin:6px}#studio .popover{position:static}#studio .composer-zone[hidden],.board-welcome[hidden],.board-tools[hidden]{display:none}
 @media(max-width:620px){.board-tools,.board-zoom{bottom:9px;gap:0;padding:2px}.board-tools{left:5px}.board-zoom{right:5px}.board-tools button,.board-zoom button{min-width:25px;height:32px;padding:2px}.board-zoom [data-board=reset]{font-size:12px}}
-@media(min-width:701px){.app>.sidebar{order:2;border-right:0;border-left:1px solid #eeeeeb}.app>.main{order:1}}
-@media(max-width:700px){.app .sidebar{inset:0 0 0 auto;transform:translateX(100%)}.app.menu-open .sidebar{transform:none}}
 #studio .composer-zone .composer textarea{font-size:16px}
 #studio .composer-zone .setting-toggle,#studio .composer-zone .compose-mode-row select,#studio .composer-zone .api-switch{font-size:13px}
 #studio .composer-zone #reference-storage-note{font-size:12px}
