@@ -256,3 +256,26 @@ test('canvas uploads, layout patches, ownership, quota and deletion',async()=>{
  assert.equal(a.env.BUCKET.objects.size,0);
  assert.equal((await a.req(path+'/'+assetId)).status,404);
 });
+
+test('saved canvas workflows preserve node references and are private to their owner',async()=>{
+ const a=app();await login(a);
+ const created=await a.req('/api/canvas-library',{title:'参考生图到视频',kind:'workflow'});
+ assert.equal(created.status,201);
+ const {id}=await created.json(),path='/api/canvas/'+id;
+ const text='node:'+crypto.randomUUID(),image='node:'+crypto.randomUUID(),video='node:'+crypto.randomUUID();
+ const node=(kind,x,prompt,inputs)=>({kind,title:kind,x,y:20,w:320,prompt,inputs});
+ const nodes={[text]:node('text',0,'蓝色背景',[]),[image]:node('image',380,'绘制海报',[text]),[video]:node('video',760,'镜头左移',[image])};
+ assert.equal((await a.req(path,nodes,{method:'PATCH'})).status,200);
+ const {layout}=await (await a.req(path)).json();
+ assert.deepEqual(layout[image].inputs,[text]);
+ assert.deepEqual(layout[video].inputs,[image]);
+ assert.equal(layout[text].prompt,'蓝色背景');
+ assert.deepEqual((await (await a.req('/api/canvas-library')).json()).items,[{id,title:'参考生图到视频',kind:'workflow'}]);
+ assert.deepEqual((await (await a.req('/api/conversations')).json()).conversations,[]);
+ const cookie=a.getCookie();await login(a,'other@example.com');
+ assert.deepEqual((await (await a.req('/api/canvas-library')).json()).items,[]);
+ assert.equal((await a.req(path)).status,404);
+ a.setCookie(cookie);
+ assert.equal((await a.req('/api/conversations/'+id,undefined,{method:'DELETE'})).status,200);
+ assert.deepEqual((await (await a.req('/api/canvas-library')).json()).items,[]);
+});

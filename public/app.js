@@ -36,7 +36,7 @@ function newThread(){const id=crypto.randomUUID();threads.set(id,{id,title:'未�
 function clearImageCache(){images.forEach(v=>{if(v.url)URL.revokeObjectURL(v.url)});images.clear();$('#lightbox').close();$('#lightbox-image').removeAttribute('src')}
 function resetWorkspace(){restoredWorkspace=false;board.reset();epoch++;activity.reset();resetAdminPanel();if($('#admin-dialog').open)$('#admin-dialog').close();storageState=null;updateDialogContext=null;storageDialogContext=null;for(const id of ['#updates-dialog','#storage-notice-dialog'])if($(id).open)$(id).close();renderStorage();guideAcknowledgedThisVisit=false;$('#key-form').reset();$('#api-key').type='password';$('#toggle-key').textContent='显示';for(const id of ['#key-dialog','#delete-api-dialog','#rename-dialog','#delete-conversation-dialog'])if($(id).open)$(id).close();apiProfiles=[];selectedApiId=null;apiKey='';deletedConversationIds.clear();closeConversationMenu();clearTimeout(pollTimer);pollTimer=null;polling=false;querying=new Set();threads.forEach(t=>{t.fileURLs.forEach(URL.revokeObjectURL);if(t.maskURL)URL.revokeObjectURL(t.maskURL)});inputSnapshots.clear();threads=new Map();tasks=new Map();runtimes=new Map();pending=new Map();clearImageCache();activeId=newThread();$('#prompt').value='';$('#mask-file').value='';render();renderAPIProfiles()}
 async function api(path,opts={}){
- const requestEpoch=epoch;const headers={...opts.headers};const profileId=opts.profileId||selectedApiId;if(!path.startsWith('/api/admin/')){if(profileId)headers['X-API-Profile']=profileId;else if(apiKey&&!apiKey.startsWith('profile:'))headers['X-Jitu-Key']=apiKey;}const {profileId:_profileId,...requestOptions}=opts;opts=requestOptions;
+ const requestEpoch=epoch;const headers={...opts.headers};const profileId=opts.profileId||selectedApiId;if(!path.startsWith('/api/admin/')&&path!=='/api/node-assist'){if(profileId)headers['X-API-Profile']=profileId;else if(apiKey&&!apiKey.startsWith('profile:'))headers['X-Jitu-Key']=apiKey;}const {profileId:_profileId,...requestOptions}=opts;opts=requestOptions;
  if(opts.body&&!(opts.body instanceof FormData)){headers['Content-Type']='application/json';opts={...opts,body:JSON.stringify(opts.body)}}
  let response;try{response=await fetch(path,{...opts,headers,credentials:'same-origin'})}catch{const e=new Error('网络连接中断，请检查网络后恢复原提交或再次查询。');e.status=0;throw e}
  if(opts.blob&&response.ok)return response.blob();
@@ -486,6 +486,19 @@ sidebarMedia.addEventListener('change',()=>{$('#app').classList.remove('menu-ope
 // Let editing inputs keep their values when clicking inside an open parameter menu.
 document.addEventListener('click',e=>{if(!e.composedPath().some(node=>node instanceof Element&&node.matches('.setting'))&&openSetting){openSetting=null;renderSettings()}});document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.closest('.popover')){e.preventDefault();const apply=e.target.closest('.popover').querySelector('#apply-ratio,#apply-count');apply?.click();return}if(e.key==='Escape'){closeConversationMenu();openSetting=null;renderSettings();closeMobileSidebar()}});
 window.addEventListener('beforeunload',e=>{if(pending.size){e.preventDefault();e.returnValue=''}});
-const board=mountCanvas({api,current,rows:()=>threadTasks(activeId),user:()=>user,ensure:ensureRemoteConversation,requireUser,addFiles,renderFiles,updateComposerState,renderTurn,previewImage,toast,refreshStorage,renderSettings,updateSize});
+async function submitGraphNode({id,thread,kind,prompt,settings,files,mask}){
+ if(!requireKey())throw Error('请先连接生图 API。');
+ if(threadTasks(thread.id).some(running))throw Error('请等待当前画布的任务结束。');
+ if(!prompt.trim()||prompt.length>10000)throw Error('提示词应为 1 至 10000 个字符。');
+ const s={...defaults(),...settings},video=kind==='video';
+ s.mode=video?'video':mask?'mask':files.length?'edit':'text';
+ const p={conversationId:thread.id,uiSettings:s,prompt:prompt.trim(),mode:s.mode,model:video?s.videoModel:s.model,n:video?1:Number(s.count),size:video?s.videoRatio:requestedSize(s).size};
+ if(video){p.seconds=String(s.videoSeconds);p.aspect_ratio=s.videoRatio;}
+ await submitGeneration({id,p,files,mask:mask||null,originalKey:apiKey,apiProfileId:selectedApiId,createdAt:Date.now()/1000,localId:null});
+ const task=threadTasks(thread.id).find(t=>t.idempotencyKey===id);
+ if(!task||['unknown','failed'].includes(task.status))throw Error(task?.error||'请核对生成任务状态。');
+ return task;
+}
+const board=mountCanvas({api,current,submitGraphNode,requireKey,defaults,models:()=>models,allTasks:()=>[...tasks.values()],threads:()=>[...threads.values()],switchThread,renameConversation,setSidebarOpen,openGuide,reedit:reeditTask,deleteBoard:id=>{menuConversationId=id;$('#menu-delete').click()},download,rows:()=>threadTasks(activeId),user:()=>user,ensure:ensureRemoteConversation,requireUser,addFiles,renderFiles,updateComposerState,renderTurn,previewImage,toast,refreshStorage,renderSettings,updateSize});
 activeId=newThread();render();updateIdentity();renderStorage();try{updateFeed=await api('/api/updates');}catch{}try{authConfig=await api('/api/config');selectAuth(authMode);}catch{$('#auth-service-note').textContent='暂时无法确认邮件服务状态，请稍后重试。';}try{const d=await api('/api/me');user=d.user;updateIdentity();if(user){await loadAPIProfiles();await refreshStorage(false);await loadHistory();if(!hasSeenGuide())openGuide(false)}else if(!hasSeenGuide())openGuide(false)}catch(e){toast(e.message)}
 announcementsReady=true;queueAnnouncements();

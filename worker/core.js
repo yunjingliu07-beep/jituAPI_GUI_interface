@@ -107,6 +107,55 @@ async function taskKey(req,env,user,task){
 }
 async function visibleTask(env,user,id){const task=await one(env.DB,'SELECT tasks.* FROM tasks LEFT JOIN conversations c ON c.id=COALESCE(tasks.conversation_id,tasks.id) WHERE tasks.id=? AND tasks.user_id=? AND c.deleted_at IS NULL',id,user.id);assert(task,'找不到这次创作记录。',404);return task;}
 const canvasKey=(owner,board,id)=>`canvas/${owner}/${board}/${id}`;
+const graphKey=/^(?:asset|task|ref|node):[a-zA-Z0-9:-]{1,100}$/;
+const mediaPath=/^\/api\/(?:canvas\/[a-f0-9-]{36}\/[a-f0-9-]{36}|tasks\/[a-f0-9-]{36}\/(?:images\/\d+|references\/\d+|video))$/;
+function graphNodeData(value){
+ const kinds=['image','text','video','audio','script','group'];
+ assert(kinds.includes(value.kind)&&typeof value.title==='string'&&value.title.length<=180,'节点类型或名称无效');
+ assert(typeof value.prompt==='string'&&value.prompt.length<=10000,'节点提示词过长');
+ const links=value.inputs||[];
+ assert(Array.isArray(links)&&links.length<=80&&links.every(key=>typeof key==='string'&&graphKey.test(key)),'节点连接无效');
+ const data={kind:value.kind,title:value.title,prompt:value.prompt,inputs:[...new Set(links)]};
+ if(value.group){assert(/^node:[a-f0-9-]{36}$/.test(value.group),'分组无效');data.group=value.group;}
+ if(value.request){assert(/^[a-f0-9-]{36}$/.test(value.request),'任务编号无效');data.request=value.request;}
+ if(value.media){
+  assert(mediaPath.test(value.media.url)&&['image','video','audio'].includes(String(value.media.type).split('/')[0]),'素材地址无效');
+  data.media={url:value.media.url,type:String(value.media.type).slice(0,80),name:String(value.media.name||value.title).slice(0,180)};
+ }
+ if(value.settings)data.settings=JSON.parse(cleanSettings(value.settings));
+ if(value.shots){
+  assert(Array.isArray(value.shots)&&value.shots.length<=200,'分镜数量超限');
+  data.shots=value.shots.map(s=>({text:String(s?.text||'').slice(0,5000),motion:String(s?.motion||'').slice(0,2000),seconds:Math.min(10,Math.max(1,Number(s?.seconds)||4))}));
+ }
+ return data;
+}
+async function nodeAssist(req,env,user){
+ const token=String(req.headers.get('X-Node-Provider-Key')||'');
+ assert(/^sk-[!-~]{10,508}$/.test(token),'请输入单独的 OpenAI API 密钥。',422);
+ await rate(env.DB,'node-assist:'+user.id,15,60);
+ const {kind,prompt,frames=[]}=await bodyJSON(req,5*1024*1024);
+ assert(['speech','text','script','analysis'].includes(kind)&&typeof prompt==='string'&&prompt.trim()&&prompt.length<=30000,'请输入有效的生成内容。',422);
+ assert(Array.isArray(frames)&&frames.length<=10&&frames.every(f=>typeof f==='string'&&/^data:image\/jpeg;base64,[a-zA-Z0-9+/=]+$/.test(f)),'输入画面格式无效。',422);
+ const speech=kind==='speech';
+ const body=speech?{model:'tts-1',voice:'alloy',input:prompt,response_format:'mp3'}:{model:'gpt-4o-mini',messages:[{role:'user',content:[{type:'text',text:prompt},...frames.map(url=>({type:'image_url',image_url:{url}}))]}]};
+ const response=await fetch('https://api.openai.com/v1/'+(speech?'audio/speech':'chat/completions'),{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(100000)});
+ if(!response.ok)throw new AppError('OpenAI 未完成请求（HTTP '+response.status+'），请检查专用密钥、额度与模型权限。',422);
+ if(speech)return new Response(response.body,{headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store'}});
+ const out=await response.json();const text=out.choices?.[0]?.message?.content;assert(typeof text==='string'&&text.trim(),'模型未返回文本。',502);return json({text});
+}
+async function canvasLibrary(req,env,user){
+ if(req.method==='GET'){
+  const items=await env.DB.prepare("SELECT id,title,json_extract(canvas_layout,'$.library') AS kind FROM conversations WHERE user_id=? AND deleted_at IS NULL AND json_extract(canvas_layout,'$.library') IS NOT NULL ORDER BY updated_at DESC").bind(user.id).all();
+  return json({items:items.results});
+ }
+ assert(req.method==='POST','不支持的操作',405);
+ const data=await bodyJSON(req);assert(['asset','workflow'].includes(data.kind)&&typeof data.title==='string'&&data.title.trim()&&data.title.length<=60,'名称或类型无效。');
+ const id=uid();return withStorageLock(env,user,async check=>{
+  await enforceStorage(env,user,null,1024,check);
+  await run(env.DB,'INSERT INTO conversations(id,user_id,title,canvas_layout,created_at,updated_at) VALUES(?,?,?,?,?,?)',id,user.id,data.title.trim(),JSON.stringify({library:data.kind}),now(),now());return json({id},201);
+ });
+}
+
 const validCoordinate=n=>Number.isFinite(n)&&Math.abs(n)<=1e8;
 async function handleCanvas(req,env,user,id,assetId){
  const findBoard=()=>one(env.DB,'SELECT canvas_layout FROM conversations WHERE user_id=? AND id=? AND deleted_at IS NULL',user.id,id);
@@ -145,10 +194,10 @@ async function handleCanvas(req,env,user,id,assetId){
    assert(patch&&typeof patch==='object'&&!Array.isArray(patch),'画布格式错误');
    const layout=Object.assign(Object.create(null),JSON.parse(fresh.canvas_layout||'{}'));
    for(const [key,v] of Object.entries(patch)){
-    assert(key==='view'||/^(asset|task|ref):[a-zA-Z0-9:-]{1,100}$/.test(key),'无效素材');
+    assert(key==='view'||graphKey.test(key),'无效素材');
     assert(v&&validCoordinate(v.x)&&validCoordinate(v.y),'坐标超出范围');
     if(key==='view'){assert(v.zoom>=0.05&&v.zoom<=5,'无效缩放');layout.view={x:v.x,y:v.y,zoom:v.zoom};}
-    else{assert(Number.isFinite(v.w)&&v.w>=80&&v.w<=2000,'无效尺寸');layout[key]={x:v.x,y:v.y,w:v.w,hidden:v.hidden===true};}
+    else{assert(Number.isFinite(v.w)&&v.w>=80&&v.w<=2000,'无效尺寸');layout[key]={x:v.x,y:v.y,w:v.w,hidden:v.hidden===true,...(v.kind?graphNodeData(v):{})};}
    }
    const data=JSON.stringify(layout);assert(data.length<=2e6,'当前画布已满，请新建画布。',413);
    await enforceStorage(env,user,id,Math.max(0,data.length-(fresh.canvas_layout||'').length),check);
@@ -164,7 +213,9 @@ async function handleCanvas(req,env,user,id,assetId){
   if(TYPES.has(file.type))await checkFile(file);
   else{
    const bytes=new Uint8Array(await file.slice(0,12).arrayBuffer());
-   assert((file.type==='video/mp4'&&String.fromCharCode(...bytes.slice(4,8))==='ftyp')||(file.type==='video/webm'&&[26,69,223,163].every((b,i)=>bytes[i]===b)),'请选择 MP4、WebM 或受支持的图片。');
+   const signature=String.fromCharCode(...bytes);
+   const sound=(file.type==='audio/mpeg'&&(signature.startsWith('ID3')||bytes[0]===255&&(bytes[1]&224)===224))||(['audio/wav','audio/x-wav'].includes(file.type)&&signature.startsWith('RIFF')&&signature.endsWith('WAVE'))||(file.type==='audio/ogg'&&signature.startsWith('OggS'))||(['audio/mp4','audio/x-m4a'].includes(file.type)&&signature.slice(4,8)==='ftyp')||(file.type==='audio/webm'&&[26,69,223,163].every((b,i)=>bytes[i]===b));
+   assert(sound||(file.type==='video/mp4'&&String.fromCharCode(...bytes.slice(4,8))==='ftyp')||(file.type==='video/webm'&&[26,69,223,163].every((b,i)=>bytes[i]===b)),'请选择支持的图片、视频或音频。');
   }
   const usage=await storageUsage(env,user.id);
   assert(usage.bytes+file.size-(existing?.size||0)<=await accountStorageLimit(env,user),'个人空间不足，请先清理画布。',507);
@@ -316,6 +367,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.06.1',date:'2026-12-06',title:'节点与工作流',
+ changes:['双击画布添加节点，拖动连接点传入文字和参考图。','可将创作步骤打组、保存为工作流，并从工具栏复用素材与生成历史。']
+},{
  version:'2026.12.05.1',date:'2026-12-05',title:'无限画布工作室',
  changes:['把图片和视频拖入画布，选择素材或视频帧搭配提示词生成图片。','在同一画布里排列素材、查看历史任务和继续编辑作品。']
 },{
@@ -896,7 +950,7 @@ export function createHandler(assets) {
         if(path.startsWith('/api/'))return json({error:'网站正在迁移至新服务器，暂时无法登录或提交生图，请稍后刷新。'},503,headers);
         return new Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>image meow · 网站迁移中</title><link rel="icon" type="image/png" sizes="150x151" href="/site-icon.png?v=paw-20261020"><link rel="shortcut icon" type="image/x-icon" href="/favicon.ico?v=paw-20261020"><link rel="apple-touch-icon" href="/site-icon.png?v=paw-20261020"><body><main><h1>网站迁移中</h1><p>正在将服务迁移至新服务器，暂时无法登录或提交生图，请稍后刷新。</p><p>已有账号和历史记录会一并迁移。</p></main></body></html>',{status:503,headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});
       }
-      if(!path.startsWith('/api/')){const asset=assets[path==='/'?'/index.html':path];if(!asset)return new Response('页面不存在',{status:404});return new Response(asset.content,{headers:{'Content-Type':asset.type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://chatgpt.com https://*.chatgpt.com"}});}
+      if(!path.startsWith('/api/')){const asset=assets[path==='/'?'/index.html':path];if(!asset)return new Response('页面不存在',{status:404});return new Response(asset.content,{headers:{'Content-Type':asset.type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://chatgpt.com https://*.chatgpt.com"}});}
       assert(env.DB,'网站数据库尚未就绪，请联系站长完成部署。',503);
       if(!['GET','HEAD'].includes(req.method)) {assert(req.headers.get('origin')===new URL(req.url).origin,'页面已过期，请从本站重新打开后操作。',403);}
       const ip=req.headers.get('cf-connecting-ip')||'unknown';
@@ -978,13 +1032,15 @@ export function createHandler(assets) {
         if(req.method==='DELETE'){await run(env.DB,'DELETE FROM api_profiles WHERE id=? AND user_id=?',profile.id,user.id);if(user.selected_api_id===profile.id)await run(env.DB,'UPDATE users SET selected_api_id=NULL WHERE id=?',user.id);return json({ok:true});}
         await run(env.DB,'UPDATE users SET selected_api_id=? WHERE id=?',profile.id,user.id);return json({ok:true});
       }
+      if(path==='/api/node-assist'&&req.method==='POST')return await nodeAssist(req,env,user);
+      if(path==='/api/canvas-library')return await canvasLibrary(req,env,user);
       const board=path.match(/^\/api\/canvas\/([a-f0-9-]{36})(?:\/([a-f0-9-]{36}))?$/);
       if(board)return await handleCanvas(req,env,user,board[1],board[2]);
       if(path==='/api/conversations'&&req.method==='POST')return await withStorageLock(env,user,async check=>{
         const input=await bodyJSON(req);assert(typeof input.title==='string'&&input.title.trim()&&input.title.length<=60,'会话名称请填写 1 至 60 个字符。');assert(input.pinned==null||typeof input.pinned==='boolean','置顶设置格式不正确。');const settings=cleanSettings(input.settings);await checkConversationTarget(env,user,input.id);const previous=await one(env.DB,'SELECT title,settings FROM conversations WHERE id=? AND user_id=?',input.id,user.id);const growth=previous?Math.max(0,textBytes(input.title.trim())-textBytes(previous.title)):512+textBytes(input.title.trim())+textBytes(settings);await enforceStorage(env,user,input.id,growth,check);await ensureConversation(env.DB,user,input.id,input.title,settings);await run(env.DB,'UPDATE conversations SET title=?,pinned=?,updated_at=? WHERE id=? AND user_id=?',input.title.trim(),input.pinned?1:0,now(),input.id,user.id);return json({ok:true},201);
       });
       if(path==='/api/conversations' && req.method==='GET') {
-        const list=await env.DB.prepare('SELECT * FROM conversations WHERE user_id=? AND deleted_at IS NULL ORDER BY pinned DESC,updated_at DESC').bind(user.id).all();
+        const list=await env.DB.prepare("SELECT * FROM conversations WHERE user_id=? AND deleted_at IS NULL AND json_extract(canvas_layout,'$.library') IS NULL ORDER BY pinned DESC,updated_at DESC").bind(user.id).all();
         const retry=await one(env.DB,'SELECT c.id FROM conversations c WHERE c.user_id=? AND c.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM tasks t WHERE t.conversation_id=c.id) LIMIT 1',user.id);if(retry)await withStorageLock(env,user,async check=>{await cleanDeletedConversation(env,user,retry.id,check);});
         return json({conversations:list.results.map(publicConversation)});
       }
