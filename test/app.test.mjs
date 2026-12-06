@@ -151,6 +151,22 @@ test('legacy passwordless accounts need an existing authenticated session to set
 test('generation, idempotency, polling, private history and binary download',async()=>{const mock=mockUpstream(),a=app();try{await login(a);const idem=crypto.randomUUID();let r=await a.req('/api/tasks',params,{headers:{...keyHeaders,'idempotency-key':idem}});assert.equal(r.status,202);const task=(await r.json()).task;assert.equal(task.status,'queued');r=await a.req('/api/tasks',params,{headers:{...keyHeaders,'idempotency-key':idem}});assert.equal(r.status,200);assert.equal(mock.jobs.size,1);r=await a.req('/api/tasks',{...params,prompt:'different'},{headers:{...keyHeaders,'idempotency-key':idem}});assert.equal(r.status,409);r=await a.req(`/api/tasks/${task.id}`,undefined,{headers:keyHeaders});assert.equal((await r.json()).task.status,'running');r=await a.req(`/api/tasks/${task.id}`,undefined,{headers:keyHeaders});assert.equal((await r.json()).task.status,'succeeded');r=await a.req(`/api/tasks/${task.id}/images/0`,undefined,{headers:keyHeaders});assert.equal(r.status,200);assert.equal(r.headers.get('content-type'),'image/png');assert.match(r.headers.get('content-disposition'),/attachment/);assert.deepEqual(Buffer.from(await r.arrayBuffer()),PNG);assert.equal((await (await a.req('/api/tasks')).json()).tasks.length,1);await login(a,'bob@example.com');assert.equal((await (await a.req('/api/tasks')).json()).tasks.length,0);assert.equal((await a.req(`/api/tasks/${task.id}`,undefined,{headers:keyHeaders})).status,404);}finally{mock.restore();a.db.raw.close();}});
 test('reference files forwarded as multipart; masks checked server-side',async()=>{const mock=mockUpstream(),a=app();try{await login(a);function form(mask=false){const f=new FormData();for(const [k,v] of Object.entries({...params,mode:mask?'mask':'edit'}))f.set(k,String(v));f.set('image',new File([PNG],'reference.png',{type:'image/png'}));if(mask)f.set('mask',new File([PNG],'mask.png',{type:'image/png'}));return f;}let r=await a.req('/api/tasks',form(),{headers:{...keyHeaders,'idempotency-key':crypto.randomUUID()}});assert.equal(r.status,202);assert(mock.calls.at(-1).opts.body instanceof FormData);assert.equal(mock.calls.at(-1).opts.body.get('async'),'true');r=await a.req('/api/tasks',form(true),{headers:{...keyHeaders,'idempotency-key':crypto.randomUUID()}});assert.equal(r.status,202);const bad=form(true);const larger=Buffer.from(PNG);larger.writeUInt32BE(2,16);bad.set('mask',new File([larger],'mask.png',{type:'image/png'}));r=await a.req('/api/tasks',bad,{headers:{...keyHeaders,'idempotency-key':crypto.randomUUID()}});assert.equal(r.status,400);assert.match((await r.json()).error,/完全相同/);const fake=form();fake.set('image',new File(['not png'],'fake.png',{type:'image/png'}));assert.equal((await a.req('/api/tasks',fake,{headers:{...keyHeaders,'idempotency-key':crypto.randomUUID()}})).status,400);}finally{mock.restore();a.db.raw.close();}});
 
+test('a filename cited in the prompt is preserved in the upstream attachment',async()=>{
+ const mock=mockUpstream(),a=app();
+ try{
+  await login(a);
+  const form=new FormData(),name='花朵.png',prompt='参考花朵.png的配色绘制插画';
+  for(const [key,value] of Object.entries({...params,mode:'edit',prompt}))form.set(key,String(value));
+  form.append('image[]',new File([PNG],name,{type:'image/png'}));
+  form.append('image[]',new File([PNG],'uncited.png',{type:'image/png'}));
+  const response=await a.req('/api/tasks',form,{headers:{...keyHeaders,'idempotency-key':crypto.randomUUID()}});
+  assert.equal(response.status,202);
+  const forwarded=mock.calls.at(-1).opts.body;
+  assert.equal(forwarded.get('prompt'),prompt);
+  assert.deepEqual(forwarded.getAll('image[]').map(file=>file.name),[name,'reference-1.png']);
+ }finally{mock.restore();a.db.raw.close();}
+});
+
 test('independent conversations preserve settings, legacy history and account isolation',async()=>{
  const mock=mockUpstream(),a=app();try{await login(a);const conversationId=crypto.randomUUID(),secondId=crypto.randomUUID();const settings={ratio:'custom',customRatioWidth:7,customRatioHeight:5,resolution:2048,count:1,model:params.model,mode:'text'};
  const post=async(cid,prompt)=>{const res=await a.req('/api/tasks',{...params,conversationId:cid,prompt,size:'2048x1464',uiSettings:settings},{headers:{...keyHeaders,'idempotency-key':crypto.randomUUID()}});assert.equal(res.status,202);return (await res.json()).task};
@@ -264,11 +280,17 @@ test('saved canvas workflows preserve node references and are private to their o
  const {id}=await created.json(),path='/api/canvas/'+id;
  const text='node:'+crypto.randomUUID(),image='node:'+crypto.randomUUID(),video='node:'+crypto.randomUUID();
  const node=(kind,x,prompt,inputs)=>({kind,title:kind,x,y:20,w:320,prompt,inputs});
- const nodes={[text]:node('text',0,'蓝色背景',[]),[image]:node('image',380,'绘制海报',[text]),[video]:node('video',760,'镜头左移',[image])};
+ const mention={key:image,name:'海报.png'};
+ const notes={source:'ignored',...mention};
+ const nodes={[text]:node('text',0,'蓝色背景',[]),[image]:node('image',380,'绘制海报',[text]),[video]:{...node('video',760,'以海报.png为首帧，镜头左移',[image]),mentions:[notes]}};
  assert.equal((await a.req(path,nodes,{method:'PATCH'})).status,200);
  const {layout}=await (await a.req(path)).json();
  assert.deepEqual(layout[image].inputs,[text]);
  assert.deepEqual(layout[video].inputs,[image]);
+ assert.deepEqual(layout[video].mentions,[mention]);
+ const edited={...layout[video],prompt:'镜头左移'};
+ assert.equal((await a.req(path,{[video]:edited},{method:'PATCH'})).status,200);
+ assert.equal((await (await a.req(path)).json()).layout[video].mentions,undefined);
  assert.equal(layout[text].prompt,'蓝色背景');
  assert.deepEqual((await (await a.req('/api/canvas-library')).json()).items,[{id,title:'参考生图到视频',kind:'workflow'}]);
  assert.deepEqual((await (await a.req('/api/conversations')).json()).conversations,[]);

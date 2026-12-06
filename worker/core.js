@@ -116,6 +116,11 @@ function graphNodeData(value){
  const links=value.inputs||[];
  assert(Array.isArray(links)&&links.length<=80&&links.every(key=>typeof key==='string'&&graphKey.test(key)),'节点连接无效');
  const data={kind:value.kind,title:value.title,prompt:value.prompt,inputs:[...new Set(links)]};
+ if(value.mentions!=null){
+  assert(Array.isArray(value.mentions)&&value.mentions.length<=80&&value.mentions.every(item=>typeof item?.key==='string'&&graphKey.test(item.key)&&typeof item.name==='string'&&item.name.length>0&&item.name.length<=180),'画布引用无效');
+  const mentions=value.mentions.filter(item=>value.prompt.includes(item.name));
+  if(mentions.length)data.mentions=[...new Map(mentions.map(({key,name})=>[key,{key,name}])).values()];
+ }
  if(value.group){assert(/^node:[a-f0-9-]{36}$/.test(value.group),'分组无效');data.group=value.group;}
  if(value.request){assert(/^[a-f0-9-]{36}$/.test(value.request),'任务编号无效');data.request=value.request;}
  if(value.media){
@@ -367,6 +372,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.06.3',date:'2026-12-06',title:'生成编辑器和节点连接',
+ changes:['节点右侧加号垂直居中，单击可新建并连接，长按拖拽可继续连线。','生成编辑器将模型、比例、清晰度和张数收在底部。','输入 @ 可挑选画布图片，将文件名插入提示词并带上参考图。']
+},{
  version:'2026.12.06.2',date:'2026-12-06',title:'清晰度标签和左侧菜单',
  changes:['生图选项和任务记录直接显示 2k、4k。','桌面端菜单移到左侧，手机端菜单从左侧滑出。']
 },{
@@ -708,7 +716,12 @@ async function createTask(req,env,user,video=false) {
     let first;for(let i=0;i<files.length;i++){const checked=await checkFile(files[i]);if(!i)first=checked.info;fingerprints.push(checked.hash);referenceInputs.push({file:files[i],kind:'image',hash:checked.hash});}
     if(p.mode==='mask'){assert(mask,'局部编辑需要上传 PNG 遮罩。');const checked=await checkFile(mask,true);assert(first.width&&first.height,'局部编辑的第一张参考图请使用 PNG 或 JPG。');assert(first.width===checked.info.width&&first.height===checked.info.height,'遮罩的宽度和高度必须与第一张参考图完全相同。');fingerprints.push(checked.hash);referenceInputs.push({file:mask,kind:'mask',hash:checked.hash});}
     else assert(!mask,'图生图模式请不要上传遮罩。');
-    forward=new FormData();for(const k of ['model','prompt','n','size'])forward.set(k,String(p[k]));forward.set('async','true');for(let i=0;i<files.length;i++)forward.append(files.length===1?'image':'image[]',files[i],`reference-${i}.${files[i].type.split('/')[1]}`);if(mask)forward.set('mask',mask,'mask.png');
+    forward=new FormData();for(const k of ['model','prompt','n','size'])forward.set(k,String(p[k]));forward.set('async','true');
+    for(const [i,file] of files.entries()){
+     const named=file.name.length>0&&file.name.length<=180&&!/[\r\n]/.test(file.name)&&p.prompt.includes(file.name);
+     forward.append(files.length===1?'image':'image[]',file,named?file.name:`reference-${i}.${file.type.split('/')[1]}`);
+    }
+    if(mask)forward.set('mask',mask,'mask.png');
   } else {const input=await bodyJSON(req,20000);p=validateParams(input);conversationId=input.conversationId;uiSettings=cleanSettings(input.uiSettings);assert(p.mode==='text','图生图请通过上传窗口选择参考图片。');forward=JSON.stringify({model:p.model,prompt:p.prompt,n:p.n,size:p.size,async:true});headers['Content-Type']='application/json';}
   taskSettings??=uiSettings;
   const reusable=task=>task.upstream_id||['succeeded','failed','expired','timed_out'].includes(task.status)||video&&task.status==='unknown';

@@ -110,11 +110,11 @@ export function mountGraphNav({studio, surface, onAction, geometry}) {
     rail.append(tool);
   }
 
-  function menu(clientX, clientY, entries) {
+  function menu(clientX, clientY, entries, label = '画布操作') {
     if (!entries?.length) { close(); return; }
     const list = element('div', 'gn-menu');
     list.setAttribute('role', 'menu');
-    list.setAttribute('aria-label', '画布操作');
+    list.setAttribute('aria-label', label);
     for (const entry of entries) {
       const item = button(entry.label, 'gn-menu-item');
       item.setAttribute('role', 'menuitem');

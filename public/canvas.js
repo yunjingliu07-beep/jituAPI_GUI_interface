@@ -120,7 +120,7 @@ export function mountCanvas(app){
   if(el){const article=element('article');article.id='turn-'+t.id;el.append(article);app.renderTurn(t,article);}
   if(!el)return;
   refs.forEach((ref,i)=>{
-   assetNode({id:t.id+':'+ref.index,name:(ref.kind==='mask'?'遮罩 · ':'参考 · ')+ref.name,type:ref.type,url:'/api/tasks/'+t.id+'/references/'+ref.index,x:-300*Math.floor(i/2),y:index*660+i%2*312},'ref:'+t.id+':'+ref.index);
+   assetNode({id:t.id+':'+ref.index,name:(ref.kind==='mask'?'遮罩 · ':'参考 · ')+ref.name,filename:ref.name,type:ref.type,url:'/api/tasks/'+t.id+'/references/'+ref.index,x:-300*Math.floor(i/2),y:index*660+i%2*312},'ref:'+t.id+':'+ref.index);
   });
  }
  function draw(){

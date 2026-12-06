@@ -48,7 +48,7 @@
 .graph-body{padding:12px;min-height:74px}
 .graph-body img,.graph-body video{display:block;width:100%;max-height:460px;object-fit:contain;border-radius:8px;background:#eff3ee}
 .graph-body>p{margin:0 0 10px;color:#466258;white-space:pre-wrap;overflow-wrap:anywhere;max-height:92px;overflow:hidden;font-size:14px}
-.graph-body>button,.graph-editor button,.graph-name button,.graph-project{padding:6px 9px;border:1px solid #dce6dc;border-radius:7px;background:#f6faf6;color:#305845;font-size:13px}
+.graph-body>button{padding:6px 9px;border:1px solid #dce6dc;border-radius:7px;background:#f6faf6;color:#305845;font-size:13px}
 .graph-body>button{margin-top:7px;margin-right:5px}
 .graph-state{margin:7px 0;color:#345b48;font-size:13px}
 .graph-task{font-size:13px;color:#4d6154}
@@ -58,23 +58,67 @@
 .graph-lines{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none}
 .graph-lines path{fill:none;stroke:#6c9b7f;stroke-width:2.75}
 .graph-lines path.lit{stroke:#287651;stroke-width:4}
-.node .graph-port{position:absolute;z-index:3;top:33px;width:20px;height:20px;padding:0;border-radius:50%;background:#f5fcf6;border:1px solid #6b9e80;color:#2e674d;font-weight:700;display:grid;place-items:center;touch-action:none}
-.node .graph-port:hover,.node.selected .graph-port{background:#457e59;color:white}
-.graph-port.out{right:-11px;cursor:crosshair}.graph-port.in{left:-11px;cursor:crosshair}
-.graph-editor{position:absolute;z-index:10;bottom:62px;right:18px;width:min(430px,calc(100% - 75px));max-height:calc(100% - 85px);overflow:auto;display:grid;gap:10px;background:#fff;border:1px solid #bdd1c3;border-radius:15px;padding:14px;box-shadow:0 7px 35px #2247352c}
-.graph-editor header,.graph-editor footer,.graph-name footer{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.graph-editor header button{font-size:19px;border:0;padding:1px 6px}
-.graph-inputs,.graph-controls{display:flex;flex-wrap:wrap;gap:7px}
-.graph-inputs button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.graph-field{display:grid;gap:4px;color:#345446;font-size:13px;flex:1 1 84px}
-.graph-field textarea,.graph-field input,.graph-field select,.graph-name input{width:100%;background:#f9fcf9;border:1px solid #d6e4d8;border-radius:7px;padding:7px;color:#23392e}
-.graph-field textarea{min-height:82px;font-size:15px;resize:vertical}
-.graph-editor .graph-primary,.graph-name .graph-primary{background:#305e47;color:#fff;border-color:#305e47}
-.graph-name footer{margin-top:12px;justify-content:end}
+.node .graph-port{position:absolute;z-index:3;top:50%;transform:translateY(-50%);border-radius:50%;background:#fff;border:1px solid #6b9e80;color:#2e674d;display:grid;place-items:center;touch-action:none}
+.node .graph-port.out{right:-12px;width:24px;height:24px;padding:0;font-size:18px;font-weight:600;line-height:1;cursor:crosshair}
+.node .graph-port.out::after{content:"";position:absolute;inset:-6px;border-radius:50%}
+.node .graph-port.out:hover,.node .graph-port.out:focus-visible{background:#315c46;color:white}
+.node .graph-port.in{left:-5px;width:10px;height:10px;pointer-events:none}
+.graph-editor{position:absolute;z-index:10;bottom:62px;left:50%;transform:translateX(-50%);width:min(714px,calc(100% - 126px));display:grid;gap:8px;background:#fff;border:1px solid #d4dfd6;border-radius:17px;padding:14px;color:#26382f;box-shadow:0 9px 28px #23433124}
+.graph-editor-head,.graph-editor-title,.graph-editor-tools,.graph-controls,.graph-inputs{display:flex;align-items:center;gap:8px;min-width:0}
+.graph-editor-title{flex:1;flex-wrap:wrap;gap:0 9px}
+.graph-editor-title strong{font-size:16px;font-weight:650;white-space:nowrap}
+.graph-editor-title span{font-size:13px;color:#51645a;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.graph-editor-icon{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:9px;background:#e8f1e9;color:#315c46}
+.graph-editor-close{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:7px;color:#51645a;font-size:23px;line-height:1}
+.graph-inputs{flex-wrap:wrap;max-height:69px;overflow:auto;gap:5px}
+.graph-inputs button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 8px;border-radius:6px;background:#eef4ee;color:#315c46;font-size:13px}
+.graph-editor-prompt{width:100%;min-height:68px;max-height:calc(26dvh + 20px);resize:vertical;display:block;padding:6px 4px;border:0;outline-offset:0;background:#fff;color:#26382f;font-size:16px;line-height:1.45}
+.graph-editor-prompt::placeholder{color:#51645a}
+.graph-editor-prompt:focus-visible{outline:2px solid #74a58a;border-radius:6px}
+.graph-editor-prompt:focus:not(:focus-visible){outline:none}
+.graph-editor-tools{flex-wrap:wrap;gap:6px;border-top:1px solid #e1e8df;padding-top:10px}
+.graph-controls{flex-wrap:wrap;gap:6px}
+.graph-editor-tools button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:5px 9px;border:1px solid #d4dfd6;background:#f6f9f5;color:#26382f;border-radius:8px;font-size:14px;white-space:nowrap}
+.graph-editor-tools button:hover,.graph-editor-tools button[aria-expanded=true]{background:#e8f1e9}
+.graph-editor-tools .graph-mention{width:36px;color:#315c46;font-size:18px;font-weight:650}
+.graph-editor-tools .graph-editor-more{padding-inline:9px;font-size:17px}
+.graph-editor-tools .graph-primary{margin-left:auto;background:#315c46;border-color:#315c46;color:#fff;font-weight:600}
+.graph-editor-tools .graph-primary:hover{background:#244b36}
+.graph-parameter{max-width:100%}
+.graph-parameter-value{overflow:hidden;text-overflow:ellipsis}
+.graph-parameter-icon{display:grid;place-items:center;color:#51645a}
+.graph-parameter-icon .icon{width:14px;height:14px}
+.graph-chevron{flex:none;width:6px;height:6px;border-right:1.5px solid #51645a;border-bottom:1.5px solid #51645a;transform:translateY(-1px) rotate(45deg);margin-right:1px}
+.graph-custom-ratio{display:flex;gap:8px;align-items:center;font-size:13px;color:#51645a}
+.graph-custom-ratio label{display:flex;align-items:center;gap:5px}
+.graph-custom-ratio input,.graph-name input{min-width:0;padding:5px 7px;border:1px solid #d6e4d8;border-radius:7px;background:#f9fcf9;color:#23392e}
+.graph-custom-ratio input{width:70px}
+.graph-mask-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#51645a;font-size:13px}
+.graph-editor-menu{position:absolute;z-index:1;min-width:154px;width:max-content;max-width:min(310px,calc(100vw - 24px));padding:5px;overflow:auto;overscroll-behavior:contain;border:1px solid #d4dfd6;border-radius:11px;background:#fff;box-shadow:0 7px 24px #23433124}
+.graph-menu-title,.graph-menu-empty{padding:5px 8px;color:#51645a;font-size:13px}
+.graph-menu-item{display:flex;align-items:center;gap:8px;width:100%;min-height:35px;padding:6px 8px;text-align:left;border-radius:7px;font-size:14px}
+.graph-menu-item:hover,.graph-menu-item.highlighted,.graph-menu-item[aria-checked=true]{background:#e8f1e9}
+.graph-menu-item img{width:38px;height:29px;object-fit:cover;border-radius:5px;flex:none}
+.graph-menu-caption{flex:1;min-width:0;overflow-wrap:anywhere}
+.graph-menu-caption small{display:block;color:#51645a;font-size:12px}
+.graph-option-check{color:#315c46}
+.graph-name footer{display:flex;gap:6px;margin-top:12px;justify-content:end}
+.graph-name button,.graph-project{padding:6px 9px;border:1px solid #dce6dc;border-radius:7px;background:#f6faf6;color:#305845;font-size:13px}
+.graph-name .graph-primary{background:#305e47;color:#fff;border-color:#305e47}
 .graph-project{padding:2px 8px}
+@media(max-width:700px){
+ .graph-editor{left:auto;right:8px;bottom:54px;transform:none;width:calc(100% - 63px);padding:10px;gap:6px}
+ .graph-editor-tools button{font-size:13px;padding-inline:7px}
+ .graph-parameter-icon{display:none}
+}
+@media(max-height:480px){
+ .graph-editor{bottom:46px;gap:5px;padding-block:8px}
+ .graph-editor-prompt{min-height:45px}
+ .graph-inputs{max-height:34px}
+}
+@media(pointer:coarse){.graph-editor-tools button,.graph-menu-item{min-height:42px}}
 .graph-pan,.graph-pan .node{cursor:grab!important}
 #board-status{left:62px}
-@media(max-width:700px){.graph-editor{right:8px;bottom:54px;width:calc(100% - 62px)}}
 .graph-picking{cursor:crosshair!important}.graph-picking .node{cursor:crosshair}
 .graph-variations{display:flex;gap:4px;margin-top:5px;overflow:auto}
 .graph-variations button{padding:0;width:60px;height:60px;flex-shrink:0}.graph-variations img{height:100%;object-fit:cover}
