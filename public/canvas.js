@@ -288,6 +288,7 @@ export function mountCanvas(app){
  surface.onpointerdown=e=>{
   if(e.button!==0&&e.button!==1)return;
   if(e.target.closest('button,video,audio,summary,article')&&!e.target.closest('.grip'))return;
+  surface.focus({preventScroll:true});
   const p=point(e);pointers.set(e.pointerId,p);surface.setPointerCapture(e.pointerId);
   if(pointers.size===2){const [a,b]=[...pointers.values()];pinch={distance:Math.max(1,distance(a,b)),zoom:current.view.zoom,anchor:worldPoint(midpoint(a,b))};gesture=null;return;}
   const el=e.target.closest('.node'),key=el?.dataset.key;
@@ -331,9 +332,9 @@ export function mountCanvas(app){
  surface.onpointerup=e=>finish(e);surface.onpointercancel=e=>finish(e,true);
  surface.addEventListener('click',e=>{if(suppressClick)e.stopPropagation();},true);
  document.addEventListener('keydown',e=>{
-  if(!current||document.querySelector('dialog[open]')||e.target.closest('input,textarea,select,[contenteditable],.graph-editor'))return;
+  if(!current||e.defaultPrevented||e.isComposing||document.querySelector('dialog[open]')||e.target.closest('input,textarea,select,[contenteditable],.graph-editor'))return;
   if(e.key==='Escape'){close();clearSelection();}
-  if((e.key==='Delete'||e.key==='Backspace')&&current.selected.size){e.preventDefault();remove();}
+  if((e.key==='Delete'||e.key==='Backspace')&&current.selected.size){e.preventDefault();if(!e.repeat)remove();}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?commands.redo():commands.undo();}
   if(e.key==='Enter'&&e.target.matches('.node')){e.preventDefault();const key=e.target.dataset.key;select(key,e.shiftKey);if(!e.shiftKey)graph.activate(key);}
  });

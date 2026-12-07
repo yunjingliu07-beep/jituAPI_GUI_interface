@@ -525,6 +525,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.07.6',date:'2026-12-07',title:'快速删除画布节点与编辑器对齐',
+ changes:['在画布上选中节点后，按 Backspace 可打开删除确认。','画布缩放为 100% 时，空白素材节点与下方的生成编辑器等宽。']
+},{
  version:'2026.12.07.5',date:'2026-12-07',title:'画布原图下载更稳定',
  changes:['画布和历史作品下载会复用已加载的原图。未保存的原图可单独下载，传输中断后可再次点击下载。']
 },{

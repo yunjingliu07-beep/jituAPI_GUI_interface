@@ -320,7 +320,7 @@ export function mountGraphNav({studio, surface, onAction, geometry}) {
       ['在此处创建节点',['双击 / Tab']],['节点操作',['右键节点']],
       ['生成器中生成',[mod,'Enter']],
       ['多选节点',['Shift','单击']],['复制 / 粘贴节点',[mod,'C / V']],
-      ['节点打组',[mod,'G']],['移出画布',['Delete']],
+      ['节点打组',[mod,'G']],['删除所选节点',['Backspace / Delete']],
       ['撤销',[mod,'Z']],['重做',[mod,'Shift','Z']],
       ['移动视图',['空格 + 拖动 / 中键']],['缩放视图',['滚轮 / 双指']]
     ]) {

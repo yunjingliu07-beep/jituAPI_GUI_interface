@@ -105,7 +105,7 @@ export function mountGraph(h){
    if(source&&(!record(source)||box(source).hidden))throw Error('原节点已移出画布。');
    const key=create(kind,p,{inputs:source?[source]:[]});
    if(fromPort)revealNode(key);
-   inspect(key);
+   inspect(key,false);
   })}));
   if(!fromPort)entries.push({label:'上传本地素材',action:()=>h.pickUpload(p)});
   nav.menu(clientX,clientY,entries,fromPort?'新建并连接节点':'画布操作');
@@ -150,7 +150,7 @@ export function mountGraph(h){
    return [{key,name:imageFilename(item),url:item.preview||item.url,title:record(key).title}];
   });
  }
- function editor(key){
+ function editor(key,focusPrompt){
   const n=ensure(key),settings={...app.defaults(),...n.settings},video=n.kind==='video';
   const panel=el('section','graph-editor');drawer=panel;
   panel.setAttribute('aria-label','生成编辑器');
@@ -380,7 +380,7 @@ export function mountGraph(h){
   });
   document.addEventListener('pointerdown',e=>{if(popup&&!menu.contains(e.target)&&!popup.trigger.contains(e.target)&&!(popup.asset&&e.target===prompt))dismiss();},{capture:true,signal:events.signal});
   prompt.addEventListener('click',()=>{if(popup?.asset){const selection=mentionAtCaret();if(selection)showAssets(selection);else dismiss();}});
-  prompt.focus({preventScroll:true});
+  (focusPrompt?prompt:b().nodes.get(key))?.focus({preventScroll:true});
  }
  function positionEditor(key,panel,head,dismiss,positionMenu){
   const docked=usesMediaPreview(key,record(key));
@@ -394,6 +394,11 @@ export function mountGraph(h){
    if(panel.hidden)return;
    const point=anchor();
    if(!point||box(key)?.hidden){close();return;}
+   if(docked){
+    const preview=b().nodes.get(key).querySelector('.graph-media-preview');
+    const width=preview?.getBoundingClientRect().width||point.right-point.x;
+    panel.style.setProperty('--graph-editor-width',`${width/b().view.zoom}px`);
+   }
    if(docked&&!offset){
     const width=studio.clientWidth,height=studio.clientHeight,editorHeight=panel.offsetHeight;
     const anchorHeight=point.bottom-point.y;
@@ -443,15 +448,15 @@ export function mountGraph(h){
   place();
   return place;
  }
- function inspect(key){
+ function inspect(key,focusPrompt=true){
   if(picking){
    const dest=picking;picking=null;surface.classList.remove('graph-picking');
    try{connect(key,dest);}catch(e){app.toast(e.message);}
    if(active===dest&&drawer?.hidden){h.select(dest,false);drawer.hidden=false;editorPosition?.();}return;
   }
-  if(active===key&&drawer&&!drawer.hidden)return;
+  if(active===key&&drawer&&!drawer.hidden){if(focusPrompt)drawer.querySelector('.graph-editor-prompt').focus({preventScroll:true});return;}
   close();if(!b()?.nodes.has(key))return;const n=ensure(key);active=key;
-  if(['image','video'].includes(n.kind))editor(key);
+  if(['image','video'].includes(n.kind))editor(key,focusPrompt);
   else if(n.kind==='group')groupMenu(key);else act(()=>aux(key))();
  }
  async function persistFile(board,file,point){
@@ -887,8 +892,10 @@ export function mountGraph(h){
   const k=create('image',{x:n.x+(n.w||300)+50,y:n.y},{title:'基于作品创作',media:m});inspect(k);
  }
  function activate(key,event){
+  const node=record(key);
+  if(event&&!picking&&['text','script','audio'].includes(node?.kind)){close();return;}
   const item=media(key);
-  if(picking||usesMediaPreview(key,record(key))||!item||!/^\/api\/tasks\/[a-f0-9-]{36}\/(?:images\/\d+|video)$/.test(item.url)){inspect(key);return;}
+  if(picking||usesMediaPreview(key,node)||!item||!/^\/api\/tasks\/[a-f0-9-]{36}\/(?:images\/\d+|video)$/.test(item.url)){inspect(key,!event);return;}
   close();
   const bounds=b().nodes.get(key).getBoundingClientRect();
   context(key,event?.clientX??bounds.left+24,event?.clientY??bounds.top+36);
@@ -902,7 +909,7 @@ export function mountGraph(h){
  }
  function onDraw(){if(boardId!==b()?.thread.id)offBoard();finishDraw();}
  return {renderNodes,renderTask,renderAsset:key=>{const n=box(key),t=task(n?.request);if(!t)return false;renderNode(key,n,t);return true;},startDraw:()=>legacyTasks.clear(),finishDraw:onDraw,overlay,owns,close,selectionGroup,pan:()=>space,inspect,activate,runGroup,
-  openAdd:()=>action('add'),newImage:act(()=>{const k=create('image');inspect(k);}),more:context,
+  openAdd:()=>action('add'),newImage:act(()=>{const k=create('image');inspect(k,false);}),more:context,
   selectedAsset:(key,append)=>{if(append){close();return;}inspect(key);},
   reset:()=>{close();clipboard=null;wire=null;nav.close();nodeResize.disconnect();maskFiles.clear();variants.clear();legacyTasks.clear();},
   result:makeFromResult,
