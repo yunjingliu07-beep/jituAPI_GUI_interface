@@ -48,7 +48,9 @@ test('production hosts share accounts and API profiles while isolating workspace
    assert.equal((await app.request('/healthz',{headers:at(url)})).status,200);
   }
   const homePage=await (await app.request('/')).text();
-  assert.match(homePage,/选择你的工作区/);
+  assert.match(homePage,/<h2>对话生图<\/h2>/);
+  assert.match(homePage,/<h2>无限画布<\/h2>/);
+  assert.doesNotMatch(homePage,/选择你的工作区|创作记录各自保存/);
   assert(homePage.includes('href="'+chat+'"'));
   assert(homePage.includes('href="'+canvas+'"'));
   const chatPage=await (await app.request('/',{headers:at(chat)})).text();

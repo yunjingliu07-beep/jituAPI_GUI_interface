@@ -124,6 +124,7 @@ function graphNodeData(value){
  const links=value.inputs||[];
  assert(Array.isArray(links)&&links.length<=80&&links.every(key=>typeof key==='string'&&graphKey.test(key)),'节点连接无效');
  const data={kind:value.kind,title:value.title,prompt:value.prompt,inputs:[...new Set(links)]};
+ if(value.customWidth===true&&['image','video'].includes(value.kind))data.customWidth=true;
  if(value.mentions!=null){
   assert(Array.isArray(value.mentions)&&value.mentions.length<=80&&value.mentions.every(item=>typeof item?.key==='string'&&graphKey.test(item.key)&&typeof item.name==='string'&&item.name.length>0&&item.name.length<=180),'画布引用无效');
   const mentions=value.mentions.filter(item=>value.prompt.includes(item.name));
@@ -525,6 +526,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.07.7',date:'2026-12-07',title:'更大的素材节点与更简洁的首页',
+ changes:['放大画布上的默认图片和视频节点，100% 缩放时与原尺寸的生成编辑器等宽。','首页缩小对话生图和无限画布的入口卡片，移除工作区标题和底部说明。']
+},{
  version:'2026.12.07.6',date:'2026-12-07',title:'快速删除画布节点与编辑器对齐',
  changes:['在画布上选中节点后，按 Backspace 可打开删除确认。','画布缩放为 100% 时，空白素材节点与下方的生成编辑器等宽。']
 },{

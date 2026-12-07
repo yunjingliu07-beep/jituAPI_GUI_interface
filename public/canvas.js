@@ -80,7 +80,7 @@ export function mountCanvas(app){
  const center=()=>({x:surface.clientWidth/2,y:surface.clientHeight/2});
  function paint(key){
   const b=current,node=b.nodes.get(key),box=b.layout[key];if(!node||!box)return;
-  node.style.left=box.x+'px';node.style.top=box.y+'px';node.style.width=box.w+'px';node.hidden=!!box.hidden;node.classList.toggle('selected',b.selected.has(key));
+  node.style.left=box.x+'px';node.style.top=box.y+'px';node.style.width=graph.displayWidth(key,box)+'px';node.hidden=!!box.hidden;node.classList.toggle('selected',b.selected.has(key));
  }
  function chrome(){
   const b=current;$('#board-welcome').hidden=[...b.nodes.values()].some(n=>!n.hidden)||!panel.hidden;
@@ -222,7 +222,7 @@ export function mountCanvas(app){
  }
  function fit(){
   const nodes=[...current.nodes.values()].filter(n=>!n.hidden);if(!nodes.length){current.view=defaultView();applyView();rememberView();return;}
-  const boxes=nodes.map(n=>({...current.layout[n.dataset.key],h:n.offsetHeight}));
+  const boxes=nodes.map(n=>({...current.layout[n.dataset.key],w:n.offsetWidth,h:n.offsetHeight}));
   const left=Math.min(...boxes.map(b=>b.x)),right=Math.max(...boxes.map(b=>b.x+b.w));
   const top=Math.min(...boxes.map(b=>b.y)),bottom=Math.max(...boxes.map(b=>b.y+b.h));
   const z=clamp(Math.min((surface.clientWidth-50)/(right-left),(surface.clientHeight-100)/(bottom-top)),.05,1.5);
@@ -231,10 +231,10 @@ export function mountCanvas(app){
  function placeTask(id){
   const b=current,selected=[...b.selected].map(k=>b.nodes.get(k)).filter(Boolean);
   const origin=worldPoint(center());let x=origin.x-200,y=origin.y-130;
-  if(selected.length){const box=b.layout[selected.at(-1).dataset.key];x=box.x+box.w+40;y=box.y;}
+  if(selected.length){const node=selected.at(-1),box=b.layout[node.dataset.key];x=box.x+node.offsetWidth+40;y=box.y;}
   const nodes=[...b.nodes.values()].filter(n=>!n.hidden);
   for(const n of nodes.sort((a,c)=>b.layout[a.dataset.key].x-b.layout[c.dataset.key].x)){
-   const r=b.layout[n.dataset.key];if(x<r.x+r.w+16&&x+460>r.x-16&&y<r.y+n.offsetHeight+16&&y+400>r.y-16)x=r.x+r.w+32;
+   const r=b.layout[n.dataset.key],right=r.x+n.offsetWidth;if(x<right+16&&x+460>r.x-16&&y<r.y+n.offsetHeight+16&&y+400>r.y-16)x=right+32;
   }
   const key='task:'+id;b.layout[key]={x,y,w:460};save(b,{[key]:b.layout[key]});close();
   b.view.x=surface.clientWidth/2-(x+230)*b.view.zoom;b.view.y=72-y*b.view.zoom;applyView();rememberView();
@@ -303,13 +303,17 @@ export function mountCanvas(app){
   }
   const g=gesture;if(!g)return;const dx=p.x-g.p.x,dy=p.y-g.p.y;
   if(!g.moved&&Math.hypot(dx,dy)<4)return;
-  if(!g.moved&&g.key&&g.kind!=='pan'){if(!current.selected.has(g.key))select(g.key,g.append);g.before=snapshot(g.kind==='resize'?[g.key]:graph.selectionGroup([...current.selected]));}
+  if(!g.moved&&g.key&&g.kind!=='pan'){
+   if(!current.selected.has(g.key))select(g.key,g.append);
+   g.before=snapshot(g.kind==='resize'?[g.key]:graph.selectionGroup([...current.selected]));
+   if(g.kind==='resize')g.width=graph.displayWidth(g.key,g.before[g.key]);
+  }
   g.moved=true;
   if(g.kind==='pan'){current.view={...g.view,x:g.view.x+dx,y:g.view.y+dy};applyView();}
   if(g.kind==='box'){const rect=$('#selection-box');rect.hidden=false;Object.assign(rect.style,{left:Math.min(g.p.x,p.x)+'px',top:Math.min(g.p.y,p.y)+'px',width:Math.abs(dx)+'px',height:Math.abs(dy)+'px'});}
   if(g.before)for(const [key,r] of Object.entries(g.before)){
    const node=current.layout[key];if(!node||node.deleted)continue;
-   Object.assign(node,g.kind==='resize'?{w:clamp(r.w+dx/g.view.zoom,80,2000)}:{x:r.x+dx/g.view.zoom,y:r.y+dy/g.view.zoom});paint(key);
+   Object.assign(node,g.kind==='resize'?{w:clamp(g.width+dx/g.view.zoom,80,2000),customWidth:true}:{x:r.x+dx/g.view.zoom,y:r.y+dy/g.view.zoom});paint(key);
   }
   graph.overlay();
  };
@@ -342,6 +346,6 @@ export function mountCanvas(app){
  function reset(){graph.reset();for(const id of boards.keys())forget(id);current=null;referenceVersion++;panel.hidden=true;}
  window.addEventListener('beforeunload',e=>{if([...boards.values()].some(b=>Object.keys(b.dirty).length||b.status==='正在保存…')){e.preventDefault();e.returnValue='';}});
  function pickUpload(p){if(app.requireUser()){uploadPoint=p;$('#board-files').click();}}
- const graph=mountGraph({app,studio,surface,world,current:()=>current,live,node,select,save,flush,queued,draw,edit,chrome,worldPoint,applyView,rememberView,pickUpload,remove,fit});
+ const graph=mountGraph({app,studio,surface,world,current:()=>current,live,node,select,paint,save,flush,queued,draw,edit,chrome,worldPoint,applyView,rememberView,pickUpload,remove,fit});
  return {render,updateTask,result:(task,index)=>graph.result(task,index),open,placeTask,forget,reset};
 }

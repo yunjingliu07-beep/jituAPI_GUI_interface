@@ -1,4 +1,4 @@
-#studio{position:relative;flex:1;min-height:0;isolation:isolate;overflow:hidden;background:#f6f8f4;color:#26382f}
+#studio{--graph-editor-max-width:640px;--graph-editor-gutter:24px;position:relative;flex:1;min-height:0;isolation:isolate;overflow:hidden;background:#f6f8f4;color:#26382f}
 #chat-scroll{position:absolute;inset:0;overflow:hidden;touch-action:none;outline-offset:-2px;background-image:radial-gradient(#bac7bc 1px,transparent 1.2px);cursor:grab}
 #chat-scroll:active{cursor:grabbing}
 #messages{position:absolute;top:0;left:0;transform-origin:0 0}
@@ -78,7 +78,7 @@
 .graph-body .graph-media-preview img,.graph-body .graph-media-preview video{position:absolute;inset:0;width:100%;height:100%;max-height:none;border-radius:inherit;object-fit:contain}
 .graph-media-node .grip{z-index:2}
 .graph-media-details>summary{padding:5px 2px;color:#51645a;font-size:13px;cursor:pointer}
-.graph-editor{position:absolute;z-index:10;width:min(var(--graph-editor-width,640px),calc(100% - 24px));display:flex;flex-direction:column;gap:10px;background:#fff;border:1px solid #dce3dd;border-radius:20px;padding:12px 16px 14px;color:#26382f;box-shadow:0 12px 36px #23433129}
+.graph-editor{position:absolute;z-index:10;width:min(var(--graph-editor-max-width),calc(100% - var(--graph-editor-gutter)));display:flex;flex-direction:column;gap:10px;background:#fff;border:1px solid #dce3dd;border-radius:20px;padding:12px 16px 14px;color:#26382f;box-shadow:0 12px 36px #23433129}
 .graph-editor[hidden]{display:none}
 .graph-editor-head,.graph-editor-title,.graph-editor-tools,.graph-controls,.graph-inputs{display:flex;align-items:center;gap:8px;min-width:0}
 .graph-editor-head{cursor:grab;touch-action:none;user-select:none}

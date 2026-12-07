@@ -20,15 +20,25 @@ function normalizeMedia(input){if(!validMedia(input))throw Error('此素材暂�
 
 export function mountGraph(h){
  const {app,studio,surface,world}=h;
+ const style=getComputedStyle(studio);
+ const editorMaxWidth=parseFloat(style.getPropertyValue('--graph-editor-max-width'));
+ const editorGutter=parseFloat(style.getPropertyValue('--graph-editor-gutter'));
+ const frameBorders=2;
+ const mediaNodeWidth=editorMaxWidth+frameBorders;
+ const defaultMediaWidth=()=>Math.min(mediaNodeWidth,studio.clientWidth-editorGutter+frameBorders);
+ const mediaNodeHeight=width=>(width-frameBorders)*9/16+32+frameBorders;
  let boardId,active=null,drawer=null,clipboard=null,wire=null,paths=null,frame=0,space=false,picking=null,editorEvents=null,editorPosition=null;
  const busy=new Set(),executing=new Set(),maskFiles=new Map(),legacyTasks=new Map(),variants=new Map();
  const b=()=>h.current();
  const box=key=>b()?.layout[key];
+ const hasDefaultMediaWidth=(key,node)=>!node.customWidth&&(node.w===nodeWidth||node.w===mediaNodeWidth)&&usesMediaPreview(key,node);
+ const layoutWidth=(key,node=box(key))=>hasDefaultMediaWidth(key,node)?mediaNodeWidth:node.w;
+ const displayWidth=(key,node=box(key))=>hasDefaultMediaWidth(key,node)?defaultMediaWidth():node.w;
  const task=id=>id&&app.allTasks().find(t=>(t.idempotencyKey||t.id)===id);
  const selected=()=>[...(b()?.selected||[])].filter(k=>b().nodes.has(k)&&!box(k)?.hidden);
  const act=fn=>(...args)=>Promise.resolve().then(()=>fn(...args)).catch(e=>app.toast(e.message||String(e)));
  const nav=mountGraphNav({studio,surface,onAction:(name,p)=>act(action)(name,p),geometry:()=>({
-  boxes:b()?[...b().nodes].filter(([k,n])=>!n.hidden).map(([k,n])=>({...box(k),h:n.offsetHeight,selected:b().selected.has(k)})):[],
+  boxes:b()?[...b().nodes].filter(([k,n])=>!n.hidden).map(([k,n])=>({...box(k),w:displayWidth(k),h:n.offsetHeight,selected:b().selected.has(k)})):[],
   view:b()?.view||{x:0,y:0,zoom:1},width:surface.clientWidth,height:surface.clientHeight
  })});
  function locate(p){
@@ -40,9 +50,16 @@ export function mountGraph(h){
   Object.assign(box(key),fields);h.save(b(),{[key]:box(key)});if(refresh)h.draw();
  }
  function commit(before){h.edit(before);h.draw();}
- function create(kind,point=center(),fields={}){
+ function create(kind,point,fields={}){
   if(!app.requireUser())throw Error('登录后即可创建节点。');
-  const key=newKey(),n={x:point.x,y:point.y,w:kind==='group'?220:nodeWidth,kind,title:labels[kind],prompt:'',inputs:[],...fields};
+  const key=newKey(),n={...(point||center()),w:kind==='group'?220:nodeWidth,kind,title:labels[kind],prompt:'',inputs:[],...fields};
+  if(usesMediaPreview(key,n)&&fields.w==null){
+   n.w=mediaNodeWidth;
+   if(!point){
+    const width=defaultMediaWidth()*b().view.zoom;
+    n.x=h.worldPoint({x:Math.max(0,(studio.clientWidth-width)/2),y:0}).x;
+   }
+  }
   b().layout[key]=n;const before={[key]:{...structuredClone(n),hidden:true}};
   commit(before);h.select(key,false);return key;
  }
@@ -112,12 +129,13 @@ export function mountGraph(h){
  }
  function addFromPort(port){
   const source=port.closest('.node').dataset.key,n=box(source);
-  const p={x:n.x+n.w+68,y:n.y};
+  const p={x:n.x+layoutWidth(source)+68,y:n.y};
+  const newHeight=mediaNodeHeight(mediaNodeWidth);
   const obstacles=[...b().nodes].filter(([key,node])=>!node.hidden&&box(key).kind!=='group')
-   .map(([key,node])=>({...box(key),h:node.offsetHeight}))
-   .filter(other=>other.x-24<p.x+nodeWidth&&other.x+other.w+24>p.x).sort((a,b)=>a.y-b.y);
+   .map(([key,node])=>({...box(key),w:layoutWidth(key),h:node.offsetHeight}))
+   .filter(other=>other.x-24<p.x+mediaNodeWidth&&other.x+other.w+24>p.x).sort((a,b)=>a.y-b.y);
   for(const other of obstacles){
-   if(p.y+nodeWidth*9/16+36+24>other.y&&p.y<other.y+other.h+24)p.y=other.y+other.h+24;
+   if(p.y+newHeight+24>other.y&&p.y<other.y+other.h+24)p.y=other.y+other.h+24;
   }
   const r=port.getBoundingClientRect();
   port.focus({preventScroll:true});
@@ -394,11 +412,6 @@ export function mountGraph(h){
    if(panel.hidden)return;
    const point=anchor();
    if(!point||box(key)?.hidden){close();return;}
-   if(docked){
-    const preview=b().nodes.get(key).querySelector('.graph-media-preview');
-    const width=preview?.getBoundingClientRect().width||point.right-point.x;
-    panel.style.setProperty('--graph-editor-width',`${width/b().view.zoom}px`);
-   }
    if(docked&&!offset){
     const width=studio.clientWidth,height=studio.clientHeight,editorHeight=panel.offsetHeight;
     const anchorHeight=point.bottom-point.y;
@@ -479,15 +492,16 @@ export function mountGraph(h){
    update:async fields=>{requireSame();if(kind==='analysis'){create('text',{x:n.x+n.w+70,y:n.y},{title:'视频解析',prompt:fields.text||'',inputs:[key]});return;}change(key,{...(fields.text!=null?{prompt:fields.text}:{}),...(fields.shots?{shots:fields.shots}:{}),...(fields.name?{title:fields.name}:{})});},
    save:async file=>{requireSame();const out=await derived(file,key);if(kind==='audio'){const result=board.layout[out];change(key,{media:result.media});}},
    storyboard:async(shots,mode)=>{requireSame();if(!shots.length)return;const g=create('group',{x:n.x+n.w+64,y:n.y-82},{title:n.title+' · 分镜'}),keys=[];
-    shots.forEach((s,i)=>{const pos={x:n.x+n.w+64,y:n.y+i*340};const img=create('image',pos,{group:g,title:'镜头 '+(i+1),prompt:s.text,inputs:[key,...n.inputs.filter(k=>record(k)?.kind==='image')]});keys.push(img);if(mode==='video'){keys.push(create('video',{x:pos.x+390,y:pos.y},{title:'镜头 '+(i+1)+' · 视频',group:g,prompt:s.motion||s.text,settings:{...app.defaults(),videoSeconds:s.seconds||4},inputs:[img]}));}});
+    const width=mediaNodeWidth,rowHeight=mediaNodeHeight(width)+48;
+    shots.forEach((s,i)=>{const pos={x:n.x+n.w+64,y:n.y+i*rowHeight};const img=create('image',pos,{group:g,title:'镜头 '+(i+1),prompt:s.text,inputs:[key,...n.inputs.filter(k=>record(k)?.kind==='image')]});keys.push(img);if(mode==='video'){keys.push(create('video',{x:pos.x+width+80,y:pos.y},{title:'镜头 '+(i+1)+' · 视频',group:g,prompt:s.motion||s.text,settings:{...app.defaults(),videoSeconds:s.seconds||4},inputs:[img]}));}});
     await runGroup(g);
    }});
  }
  function sourceText(key){const n=record(key);return n?.kind==='text'?n.prompt:'';}
  function nextTo(key,width){
-  const source=box(key),origin=source?.deleted?{...center(),w:0}:source,point={x:origin.x+origin.w+64,y:origin.y};
+  const source=box(key),origin=source?.deleted?{...center(),w:0}:{...source,w:layoutWidth(key)},point={x:origin.x+origin.w+64,y:origin.y};
   const obstacles=[...b().nodes].filter(([k,node])=>!node.hidden&&box(k).kind!=='group')
-   .map(([k,node])=>({...box(k),height:Math.max(120,node.offsetHeight)}));
+   .map(([k,node])=>({...box(k),w:layoutWidth(k),height:Math.max(120,node.offsetHeight)}));
   // Use a horizontal row so results arriving later can grow without covering earlier ones.
   for(const n of obstacles.sort((a,b)=>a.x-b.x)){
    if(n.x-32<point.x+width&&n.x+n.w+32>point.x&&n.y<point.y+510&&n.y+n.height+32>point.y)point.x=n.x+n.w+48;
@@ -697,7 +711,7 @@ export function mountGraph(h){
    if(!node||node.hidden||!n)return null;
    const preview=node.querySelector('.graph-media-preview');
    const middle=preview?preview.offsetTop+preview.offsetHeight/2:node.offsetHeight/2;
-   return {x:n.x+(out?n.w:0),y:n.y+middle};
+   return {x:n.x+(out?displayWidth(key):0),y:n.y+middle};
   }
   for(const [k,n] of b().nodes){if(n.hidden)continue;const end=anchor(k,false);const info=record(k);for(const src of new Set([...(info?.inputs||[]),info?.generatedFrom])){const start=src&&anchor(src,true);if(start)line(start,end,b().selected.has(k)||b().selected.has(src));}}
   if(wire?.dragged){const start=anchor(wire.key,true);if(start)line(start,wire.p,true);}
@@ -831,7 +845,7 @@ export function mountGraph(h){
  function action(name,p){
   if(!b())return;
   if(name==='panTo'){const v=b().view;v.x=surface.clientWidth/2-p.x*v.zoom;v.y=surface.clientHeight/2-p.y*v.zoom;h.applyView();h.rememberView();return;}
-  if(name==='add'){const r=surface.getBoundingClientRect();addMenu(p?.clientX||r.left+60,p?.clientY||r.top+60,center());}
+  if(name==='add'){const r=surface.getBoundingClientRect();addMenu(p?.clientX||r.left+60,p?.clientY||r.top+60);}
   if(name==='workflows'||name==='assets')return library(name==='workflows'?'workflow':'asset');
   if(name==='history')return nav.library('生成历史',historyItems());
   if(name==='help')return nav.shortcuts();
@@ -878,14 +892,14 @@ export function mountGraph(h){
   const mod=e.ctrlKey||e.metaKey,k=e.key.toLowerCase();
   if(k==='escape'){wire=null;close();nav.close();overlay();}
   if(k===' '&&!e.repeat){space=true;surface.classList.add('graph-pan');e.preventDefault();}
-  if(k==='tab'&&(!e.target.closest('button,a')||e.target===surface)){e.preventDefault();const r=surface.getBoundingClientRect();addMenu(r.left+100,r.top+100,center());}
+  if(k==='tab'&&(!e.target.closest('button,a')||e.target===surface)){e.preventDefault();const r=surface.getBoundingClientRect();addMenu(r.left+100,r.top+100);}
   if(mod&&k==='c'&&selected().length){e.preventDefault();clipboard=copy(selected());}
   if(mod&&k==='v'&&clipboard){e.preventDefault();act(paste)(center());}
   if(mod&&k==='g'&&selected().length){e.preventDefault();act(()=>group(selected()))();}
  });
  function releaseSpace(){space=false;surface.classList.remove('graph-pan');}
  document.addEventListener('keyup',e=>{if(e.key===' ')releaseSpace();});window.addEventListener('blur',releaseSpace);
- const ro=new ResizeObserver(overlay);ro.observe(surface);
+ const ro=new ResizeObserver(()=>{if(b())for(const key of b().nodes.keys())h.paint(key);overlay();});ro.observe(surface);
  const nodeResize=new ResizeObserver(overlay);
  function makeFromResult(t,index){
   const m=taskMedia(t,index);if(!m)return;const n=Object.values(b().layout).find(v=>v.request===t.idempotencyKey)||box(valueOf(t))||center();
@@ -908,7 +922,7 @@ export function mountGraph(h){
   return app.downloadResultImage(id,Number(index));
  }
  function onDraw(){if(boardId!==b()?.thread.id)offBoard();finishDraw();}
- return {renderNodes,renderTask,renderAsset:key=>{const n=box(key),t=task(n?.request);if(!t)return false;renderNode(key,n,t);return true;},startDraw:()=>legacyTasks.clear(),finishDraw:onDraw,overlay,owns,close,selectionGroup,pan:()=>space,inspect,activate,runGroup,
+ return {renderNodes,renderTask,renderAsset:key=>{const n=box(key),t=task(n?.request);if(!t)return false;renderNode(key,n,t);return true;},startDraw:()=>legacyTasks.clear(),finishDraw:onDraw,overlay,owns,close,selectionGroup,displayWidth,pan:()=>space,inspect,activate,runGroup,
   openAdd:()=>action('add'),newImage:act(()=>{const k=create('image');inspect(k,false);}),more:context,
   selectedAsset:(key,append)=>{if(append){close();return;}inspect(key);},
   reset:()=>{close();clipboard=null;wire=null;nav.close();nodeResize.disconnect();maskFiles.clear();variants.clear();legacyTasks.clear();},
