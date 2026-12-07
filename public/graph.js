@@ -240,6 +240,7 @@ export function mountGraph(h){
     item.setAttribute('role',asset?'option':entry.current==null?'menuitem':'menuitemradio');
     if(asset)item.setAttribute('aria-selected','false');
     if(entry.current!=null)item.setAttribute('aria-checked',String(entry.current));
+    if(entry.icon)item.insertAdjacentHTML('beforeend',entry.icon);
     if(entry.image){const thumb=el('img');thumb.src=entry.image;thumb.alt='';thumb.loading='lazy';item.append(thumb);}
     const content=el('span','graph-menu-caption',entry.label);if(entry.detail)content.append(el('small','',entry.detail));
     item.append(content);if(entry.current)item.append(el('span','graph-option-check','✓'));
@@ -301,12 +302,18 @@ export function mountGraph(h){
   toolBar.append(mention,controls);
   let updateRatioLabel=()=>{};
   function parameter(name,label,options,labelFor=String){
+   const isRatio=name==='ratio'||name==='videoRatio';
    const toggle=button('',()=>{
     if(popup?.trigger===toggle){dismiss();return;}
-    showMenu(toggle,label,options.map(value=>({label:labelFor(value),current:value===settings[name],apply:()=>{
-     settings[name]=value;setSettings(key,{[name]:value});update();
-     if(name==='ratio')ratio.hidden=value!=='custom';
-    }})));
+    showMenu(toggle,label,options.map(value=>({
+     label:labelFor(value),
+     current:value===settings[name],
+     icon:isRatio?(value==='custom'?app.icon('ratio'):app.ratioPreview({ratio:value})):null,
+     apply:()=>{
+      settings[name]=value;setSettings(key,{[name]:value});update();
+      if(name==='ratio')ratio.hidden=value!=='custom';
+     }
+    })));
    });
    toggle.className='graph-parameter';toggle.setAttribute('aria-haspopup','menu');toggle.setAttribute('aria-expanded','false');
    const value=el('span'),icon=el('span','graph-parameter-icon');

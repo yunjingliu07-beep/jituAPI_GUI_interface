@@ -515,6 +515,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.07.1',date:'2026-12-07',title:'生成编辑器比例图标',
+ changes:['图片和视频的比例菜单显示对应宽高比的轮廓图标，自定义比例也有独立图标。']
+},{
  version:'2026.12.06.5',date:'2026-12-06',title:'永久删除素材与行内参考图',
  changes:['删除节点前需要确认。已删除的节点和对应素材会从个人空间清理。','单击或右键单击作品，可从素材菜单下载。','在提示词中使用 @ 引用图片，编辑时会显示行内缩略图。']
 },{
