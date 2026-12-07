@@ -1,24 +1,22 @@
 import http from 'node:http';
-import {readFile} from 'node:fs/promises';
 import {isIP} from 'node:net';
 import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {createHandler,maintainExistingStorage,expireTimedOutTasks,syncPendingResults} from '../worker/core.js';
+import {createHandler,maintainExistingStorage,expireTimedOutTasks,syncPendingResults,WORKSPACE_ORIGINS} from '../worker/core.js';
 import {localBucket} from '../scripts/r2-local.mjs';
 import {openDatabase} from './database.mjs';
+import {loadStaticAssets} from '../scripts/static-assets.mjs';
 
 export async function createServer({origin,dataDir,vaultKey,resendApiKey,emailFrom}){
  const publicURL=new URL(origin);
  if(publicURL.protocol!=='https:'||publicURL.origin!==origin||publicURL.username||publicURL.password)throw new Error('PUBLIC_ORIGIN must be an HTTPS origin without a trailing slash.');
  if(!/^[a-f0-9]{64}$/.test(vaultKey||''))throw new Error('API_VAULT_KEY must contain 64 lowercase hexadecimal characters.');
  if(!dataDir)throw new Error('DATA_DIR is required.');
- const assets={};
- for(const [name,type] of [['index.html','text/html; charset=utf-8'],['style.css','text/css; charset=utf-8'],['app.js','application/javascript; charset=utf-8'],['parameters.js','application/javascript; charset=utf-8'],['graph.js','application/javascript; charset=utf-8'],['prompt-editor.js','application/javascript; charset=utf-8'],['graph-nav.js','application/javascript; charset=utf-8'],['node-assistant.js','application/javascript; charset=utf-8'],['media-tools.js','application/javascript; charset=utf-8'],['graph-nav.css','text/css; charset=utf-8'],['media-tools.css','text/css; charset=utf-8'],['canvas.js','application/javascript; charset=utf-8'],['canvas.css','text/css; charset=utf-8'],['activity.js','application/javascript; charset=utf-8'],['brand-mark.svg','image/svg+xml'],['cathead.png','image/png'],['cathead+logo.png','image/png'],['site-icon.png','image/png'],['favicon.ico','image/x-icon']]){
-  assets['/'+name]={type,content:await readFile(new URL('../public/'+name,import.meta.url),['image/png','image/x-icon'].includes(type)?undefined:'utf8')};
- }
- assets['/favicon.svg']=assets['/brand-mark.svg'];assets['/favicon.png']=assets['/site-icon.png'];
+ const configuredOrigins=origin===WORKSPACE_ORIGINS.home?Object.values(WORKSPACE_ORIGINS):[origin];
+ const allowedHosts=new Map(configuredOrigins.map(value=>[new URL(value).host,value]));
+ const assets=await loadStaticAssets(new URL('../public/',import.meta.url));
  const DB=openDatabase(dataDir),env={DB,API_VAULT_KEY:vaultKey,RESEND_API_KEY:resendApiKey,EMAIL_FROM:emailFrom,BUCKET:localBucket(resolve(dataDir,'references')),RESULTS_BUCKET:localBucket(dataDir)};
  const maintenance=await maintainExistingStorage(env);
  if(maintenance.failures)console.warn('Some account storage cleanup remains pending; it will retry on account access.');
@@ -31,11 +29,12 @@ export async function createServer({origin,dataDir,vaultKey,resendApiKey,emailFr
  const server=http.createServer({maxHeaderSize:16384},async(req,res)=>{
   try{
    // Nginx is the only public listener. Do not infer origins or IPs from arbitrary forwarded headers.
-   if(req.headers.host!==publicURL.host||!req.url?.startsWith('/')||req.url.startsWith('//')){
+   const requestOrigin=allowedHosts.get(req.headers.host);
+   if(!requestOrigin||!req.url?.startsWith('/')||req.url.startsWith('//')){
     res.writeHead(421,{'Content-Type':'text/plain; charset=utf-8'});res.end('Unrecognized host.');return;
    }
-   const url=new URL(origin+req.url);
-   if(url.origin!==origin){res.writeHead(400);res.end();return;}
+   const url=new URL(requestOrigin+req.url);
+   if(url.origin!==requestOrigin){res.writeHead(400);res.end();return;}
    if(url.pathname==='/healthz'&&['GET','HEAD'].includes(req.method)){
     DB.raw.prepare('SELECT 1').get();
     res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});

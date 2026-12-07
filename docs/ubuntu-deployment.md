@@ -35,19 +35,21 @@ sudo bash deploy/ubuntu/install.sh imagemeow.top
 
 ## 生产域名与 HTTPS
 
-1. 在 `imagemeow.top` 的 DNS 管理平台将 `@` A 记录指向香港机公网 IPv4，核对 AAAA 和邮件记录。详见[域名配置](custom-domain.md)。
-2. 确认公网能访问 Nginx 的 TCP 80 和 `/.well-known/acme-challenge/`。在香港机签发证书：
+1. 在 `imagemeow.top` 的 DNS 管理平台将 `@`、`chat` 和 `canvas` 的 A 记录指向香港机公网 IPv4，核对 AAAA 和邮件记录。详见[域名配置](custom-domain.md)。
+2. 确认公网能访问 Nginx 的 TCP 80。在香港机开放证书验证路径并签发证书：
 
 ```bash
+cd /opt/image-meow &&
+sudo bash deploy/ubuntu/enable-https.sh imagemeow.top --stage-workspaces &&
 sudo certbot certonly --webroot -w /var/www/image-meow-acme \
-  --cert-name imagemeow.top -d imagemeow.top
+  --cert-name imagemeow.top -d imagemeow.top -d chat.imagemeow.top -d canvas.imagemeow.top
 ```
 
 3. 在账号导入完成且已准备对外开放后，启用 HTTPS：
 
 ```bash
 cd /opt/image-meow &&
-sudo bash deploy/ubuntu/enable-https.sh imagemeow.top &&
+sudo bash deploy/ubuntu/enable-https.sh imagemeow.top --workspaces &&
 sudo systemctl start image-meow &&
 curl --fail --silent --show-error https://imagemeow.top/healthz
 ```
@@ -62,6 +64,34 @@ systemctl list-timers certbot.timer
 ```
 
 启用后按[上线验收](production-migration.md#上线验收)检查登录、权限、邮件和实际生图。
+
+## 双工作区域名
+
+先按[域名配置](custom-domain.md#dns-记录)将 `chat` 和 `canvas` 解析到香港服务器。保留现有根域名记录和 `PUBLIC_ORIGIN=https://imagemeow.top`。本次变更复用现有数据库。若服务器当前版本还缺少画布数据库迁移，按下方的迁移更新流程启动服务。
+
+在香港机拉取代码后，开放两个子域名的 HTTP 验证入口，扩展当前证书，再启用三个域名的 HTTPS：
+
+```bash
+cd /opt/image-meow &&
+sudo git pull --ff-only origin main &&
+sudo bash deploy/ubuntu/enable-https.sh imagemeow.top --stage-workspaces &&
+sudo certbot certonly --webroot -w /var/www/image-meow-acme \
+  --cert-name imagemeow.top --expand \
+  -d imagemeow.top -d chat.imagemeow.top -d canvas.imagemeow.top &&
+sudo bash deploy/ubuntu/enable-https.sh imagemeow.top --workspaces &&
+sudo systemctl restart image-meow
+```
+
+若服务器还有待执行的数据库迁移，将上面的最后一行改为 `sudo bash deploy/ubuntu/update.sh`。启用后核对三个地址：
+
+```bash
+for host in imagemeow.top chat.imagemeow.top canvas.imagemeow.top; do
+  curl -fsS "https://$host/healthz" || exit 1
+  printf '\n'
+done
+```
+
+打开主站点击两个入口，使用同一账号分别登录，确认已有记录可见。用户在任一工作区删除一条记录时，另一工作区也会移除该记录。
 
 ## 文件位置与维护
 

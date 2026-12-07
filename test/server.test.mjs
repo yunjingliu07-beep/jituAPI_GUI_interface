@@ -11,8 +11,8 @@ import {createServer} from '../server/index.mjs';
 import {mockUpstream,PNG,seedInvitation} from './fixtures.mjs';
 
 const origin='https://preview.example.com',vaultKey='a'.repeat(64);
-async function launch(dataDir,mail){
- const server=await createServer({origin,dataDir,vaultKey,resendApiKey:"test-only",emailFrom:"image meow <test@example.com>"});
+async function launch(dataDir,mail,serverOrigin=origin){
+ const server=await createServer({origin:serverOrigin,dataDir,vaultKey,resendApiKey:"test-only",emailFrom:"image meow <test@example.com>"});
  server.listen(0,'127.0.0.1');await once(server,'listening');
  const base=`http://127.0.0.1:${server.address().port}`;
  let cookie='';
@@ -21,7 +21,7 @@ async function launch(dataDir,mail){
    const seedDB=new DatabaseSync(databaseFile(dataDir));const inviteCode=seedInvitation(seedDB);seedDB.close();body={...body,inviteCode};
    const codeResponse=await this.request('/api/auth/code/send',{body:{email:body.email,purpose:'register',inviteCode}});assert.equal(codeResponse.status,200);body={...body,code:mail.mail.at(-1).text.match(/验证码：(\d{6})/)[1]};
   }
-  const h={host:new URL(origin).host,origin,'x-real-ip':'203.0.113.7',...(cookie?{cookie}:{}),...headers};
+  const h={host:new URL(serverOrigin).host,origin:serverOrigin,'x-real-ip':'203.0.113.7',...(cookie?{cookie}:{}),...headers};
   if(body!==undefined&&!(body instanceof FormData)){h['Content-Type']='application/json';body=JSON.stringify(body);}
   const request=new Request(base+path,{method:method||(body===undefined?'GET':'POST'),headers:h,body});
   const bytes=body===undefined?undefined:Buffer.from(await request.arrayBuffer());
@@ -35,6 +35,54 @@ async function launch(dataDir,mail){
   return response;
  }};
 }
+
+test('production hosts open the right workspace and share account history with separate logins',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meow-workspaces-'));
+ const home='https://imagemeow.top',chat='https://chat.imagemeow.top',canvas='https://canvas.imagemeow.top';
+ const mock=mockUpstream();
+ migrate(dir);
+ const app=await launch(dir,mock,home);
+ const at=(url,extra={})=>({host:new URL(url).host,origin:url,...extra});
+ try{
+  for(const url of [home,chat,canvas]){
+   assert.equal((await app.request('/healthz',{headers:at(url)})).status,200);
+  }
+  const homePage=await (await app.request('/')).text();
+  assert.match(homePage,/选择你的工作区/);
+  assert(homePage.includes('href="'+chat+'"'));
+  assert(homePage.includes('href="'+canvas+'"'));
+  const chatPage=await (await app.request('/',{headers:at(chat)})).text();
+  assert.match(chatPage,/data-workspace="chat"/);
+  assert.match(chatPage,/class="chat-scroll"/);
+  assert.match(chatPage,/class="composer-zone">/);
+  assert.doesNotMatch(chatPage,/id="studio"|\/canvas.css/);
+  assert(!chatPage.includes('{{'));
+  const canvasPage=await (await app.request('/',{headers:at(canvas)})).text();
+  assert.match(canvasPage,/data-workspace="canvas"/);
+  assert.match(canvasPage,/id="studio"/);
+  assert.match(canvasPage,/class="composer-zone" hidden/);
+  assert.doesNotMatch(canvasPage,/class="chat-scroll"/);
+  const redirect=await app.request('/chat?ref=home');
+  assert.equal(redirect.status,302);
+  assert.equal(redirect.headers.get('location'),chat+'/?ref=home');
+  assert.equal((await app.request('/',{headers:at('https://other.imagemeow.top')})).status,421);
+
+  const account={email:'shared@example.com',password:'workspaces-test-password',confirmPassword:'workspaces-test-password'};
+  assert.equal((await app.request('/api/auth/password/register',{body:account})).status,201);
+  const chatLogin=await app.request('/api/auth/password/login',{body:account,headers:at(chat,{cookie:''})});
+  assert.equal(chatLogin.status,200);
+  assert.match(chatLogin.headers.get('set-cookie'),/^__Host-jitu=/);
+  assert.doesNotMatch(chatLogin.headers.get('set-cookie'),/Domain=/i);
+  const id=crypto.randomUUID();
+  const created=await app.request('/api/conversations',{body:{id,title:'Shared workspace history'},headers:at(chat)});
+  assert.equal(created.status,201);
+  assert.equal((await app.request('/api/conversations',{headers:at(canvas,{cookie:''})})).status,401);
+  assert.equal((await app.request('/api/auth/password/login',{body:account,headers:at(canvas,{cookie:''})})).status,200);
+  const list=await (await app.request('/api/conversations',{headers:at(canvas)})).json();
+  assert(list.conversations.some(item=>item.id===id));
+  assert.equal((await app.request('/api/conversations/'+id,{method:'PATCH',body:{title:'Incorrect origin'},headers:at(canvas,{origin:chat})})).status,403);
+ }finally{await app.close();mock.restore();await rm(dir,{recursive:true,force:true});}
+});
 
 test('self-host migration upgrades an existing database without replacing account records',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'meow-migration-'));

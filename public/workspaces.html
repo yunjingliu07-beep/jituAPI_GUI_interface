@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8f6">
+  <meta name="description" content="在 image meow 选择对话生图或无限画布，开始 AI 图片创作。">
+  <title>image meow · 灵感工作室</title>
+  <link rel="canonical" href="https://imagemeow.top/">
+  <link rel="icon" type="image/png" href="/site-icon.png">
+  <link rel="stylesheet" href="/workspaces.css">
+</head>
+<body class="workspace-picker">
+  <header class="picker-brand">
+    <img src="/cathead+logo.png" width="1500" height="495" alt="image meow 喵图">
+  </header>
+  <main class="picker-main" aria-labelledby="picker-title">
+    <h1 id="picker-title">选择你的工作区</h1>
+    <div class="picker-options">
+      <a class="picker-card picker-chat" href="{{chat-url}}">
+        <div class="picker-illustration" aria-hidden="true">
+          <div class="mini-chat">
+            <span class="mini-prompt"></span>
+            <div class="mini-reply"><img src="/cathead.png" width="600" height="468" alt=""></div>
+            <span class="mini-input"></span>
+          </div>
+        </div>
+        <div class="picker-card-copy">
+          <h2>对话生图</h2>
+          <p>输入提示词，上传参考图，在同一会话里逐轮修改。</p>
+          <span class="picker-action">进入对话</span>
+        </div>
+      </a>
+      <a class="picker-card picker-canvas" href="{{canvas-url}}">
+        <div class="picker-illustration" aria-hidden="true">
+          <div class="mini-board">
+            <div class="mini-node mini-source"><span></span><span></span></div>
+            <span class="mini-connection"></span>
+            <div class="mini-node mini-result"><img src="/cathead.png" width="600" height="468" alt=""></div>
+          </div>
+        </div>
+        <div class="picker-card-copy">
+          <h2>无限画布</h2>
+          <p>拖放素材，连接生成节点，在画布上搭建自己的工作流。</p>
+          <span class="picker-action">进入画布</span>
+        </div>
+      </a>
+    </div>
+    <p class="picker-account">两个工作区使用同一个 image meow 账号。</p>
+  </main>
+</body>
+</html>

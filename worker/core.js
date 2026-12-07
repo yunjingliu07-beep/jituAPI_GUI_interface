@@ -517,6 +517,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.07.3',date:'2026-12-07',title:'对话生图与无限画布',
+ changes:['主站可以选择对话生图或无限画布，两种工作区使用同一账号、API 配置和创作记录。','对话生图可以在同一会话里逐轮生成和修改；画布继续支持素材、节点和工作流。']
+},{
  version:'2026.12.07.2',date:'2026-12-07',title:'画布节点预览与编辑器排布',
  changes:['图片和视频空白节点使用独立预览框，生成编辑器默认打开在节点下方。','首个生成结果直接显示在发起生成的空白节点中。']
 },{
@@ -1120,9 +1123,41 @@ export async function syncPendingResults(env,limit=10) {
  }
  return {checked:rows.results.length};
 }
+export const WORKSPACE_ORIGINS = Object.freeze({
+ home:'https://imagemeow.top',
+ chat:'https://chat.imagemeow.top',
+ canvas:'https://canvas.imagemeow.top'
+});
+
+function workspacePage(url,assets) {
+ const modeByOrigin=Object.keys(WORKSPACE_ORIGINS).find(mode=>WORKSPACE_ORIGINS[mode]===url.origin);
+ const paths={'/workspaces':'home','/workspaces.html':'home','/chat':'chat','/canvas':'canvas'};
+ const pathMode=Object.hasOwn(paths,url.pathname)?paths[url.pathname]:null;
+ const mode=pathMode||(['/', '/index.html'].includes(url.pathname)?modeByOrigin||'canvas':null);
+ if(!mode)return null;
+ if(modeByOrigin&&modeByOrigin!==mode){
+  return new Response(null,{status:302,headers:{Location:WORKSPACE_ORIGINS[mode]+'/'+url.search,'Cache-Control':'no-store'}});
+ }
+
+ const asset=assets[mode==='home'?'/workspaces.html':'/index.html'];
+ if(!asset)return null;
+ const links=modeByOrigin?WORKSPACE_ORIGINS:{home:'/workspaces',chat:'/chat',canvas:'/canvas'};
+ const fields={
+  'home-url':links.home,'chat-url':links.chat,'canvas-url':links.canvas,
+  'canonical-url':WORKSPACE_ORIGINS[mode]+'/',mode,
+  'workspace-title':mode==='chat'?'对话生图':'无限画布',
+  'workspace-item':mode==='chat'?'会话':'画布',
+  'composer-hidden':mode==='canvas'?' hidden':''
+ };
+ const content=asset.content
+  .replace(/<!-- (chat|canvas) -->([\s\S]*?)<!-- \/\1 -->/g,(_,section,markup)=>section===mode?markup:'')
+  .replace(/\{\{([a-z-]+)\}\}/g,(token,key)=>Object.hasOwn(fields,key)?fields[key]:token);
+ return {...asset,content};
+}
+
 export function createHandler(assets) {
   return {async fetch(req,env,ctx) {
-    const path=new URL(req.url).pathname;
+    const url=new URL(req.url),path=url.pathname;
     try {
       // Freeze product routes before database access; only public icon files may still load.
       if(path==='/api/migration-status'&&req.method==='GET')return json({mode:env.MIGRATION_MODE==='frozen'?'frozen':'normal',migrationId:env.MIGRATION_ID||null});
@@ -1132,9 +1167,15 @@ export function createHandler(assets) {
         if(path.startsWith('/api/'))return json({error:'网站正在迁移至新服务器，暂时无法登录或提交生图，请稍后刷新。'},503,headers);
         return new Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>image meow · 网站迁移中</title><link rel="icon" type="image/png" sizes="150x151" href="/site-icon.png?v=paw-20261020"><link rel="shortcut icon" type="image/x-icon" href="/favicon.ico?v=paw-20261020"><link rel="apple-touch-icon" href="/site-icon.png?v=paw-20261020"><body><main><h1>网站迁移中</h1><p>正在将服务迁移至新服务器，暂时无法登录或提交生图，请稍后刷新。</p><p>已有账号和历史记录会一并迁移。</p></main></body></html>',{status:503,headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});
       }
-      if(!path.startsWith('/api/')){const asset=assets[path==='/'?'/index.html':path];if(!asset)return new Response('页面不存在',{status:404});return new Response(asset.content,{headers:{'Content-Type':asset.type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://chatgpt.com https://*.chatgpt.com"}});}
+      if(!path.startsWith('/api/')){
+        const page=workspacePage(url,assets);
+        if(page instanceof Response)return page;
+        const asset=page||assets[path==='/'?'/index.html':path];
+        if(!asset)return new Response('页面不存在',{status:404});
+        return new Response(req.method==='HEAD'?null:asset.content,{headers:{'Content-Type':asset.type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://chatgpt.com https://*.chatgpt.com"}});
+      }
       assert(env.DB,'网站数据库尚未就绪，请联系站长完成部署。',503);
-      if(!['GET','HEAD'].includes(req.method)) {assert(req.headers.get('origin')===new URL(req.url).origin,'页面已过期，请从本站重新打开后操作。',403);}
+      if(!['GET','HEAD'].includes(req.method)) {assert(req.headers.get('origin')===url.origin,'页面已过期，请从本站重新打开后操作。',403);}
       const ip=req.headers.get('cf-connecting-ip')||'unknown';
       if(path==='/api/config' && req.method==='GET')return json({authMethods:['password'],registrationEnabled:mailReady(env),emailCodeEnabled:mailReady(env),passwordResetEnabled:mailReady(env),registrationRequiresEmailCode:true,registrationRequiresInvitation:true});
       const user=await getSession(req,env.DB);
