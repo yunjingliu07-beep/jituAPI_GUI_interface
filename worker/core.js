@@ -1,6 +1,7 @@
 const UPSTREAM = 'https://www.jituapi.cn';
 const TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const LIMIT = 50 * 1024 * 1024;
+const RESULT_IMAGE_LIMIT = 64 * 1024 * 1024;
 const VIDEO_REFERENCE_LIMIT = 5_000_000;
 const VIDEO_MODELS = new Set(['muse-video','muse-video-cdn']);
 const VIDEO_RATIO = new Set(['16:9','9:16']);
@@ -524,6 +525,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.07.5',date:'2026-12-07',title:'画布原图下载更稳定',
+ changes:['画布和历史作品下载会复用已加载的原图。未保存的原图可单独下载，传输中断后可再次点击下载。']
+},{
  version:'2026.12.07.4',date:'2026-12-07',title:'独立的工作区历史',
  changes:['对话生图和无限画布分别保存历史。已有记录保留在无限画布，新建记录保存在创建它的工作区。','两个工作区仍使用同一个账号和 API 配置。']
 },{
@@ -976,7 +980,7 @@ async function createTask(req,env,user,workspace,video=false) {
   return json({task:publicTask(saved),result:saved.status==='succeeded'&&data.data?(saved.results_ready?savedResult(saved):removeDeletedImages(saved,data)):undefined},202);
 }
 export function publicTask(t) {if(t.mode!=='video'&&ACTIVE_TASK_STATUSES.includes(t.status)&&t.created_at+GENERATION_TIMEOUT_SECONDS<=now())t={...t,status:'timed_out',error:GENERATION_TIMEOUT_MESSAGE};const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,deletedImages:t.deleted_result_mask?Array.from({length:t.result_count||t.count},(_,index)=>index).filter(index=>resultDeleted(t,index)):[],resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:t.mode!=='video'&&t.created_at+43200<now()&&t.status==='succeeded'&&!taskResults(t).some(f=>f.ready)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
-async function taskResult(env,user,id,req,workspace=null) {
+async function taskResult(env,user,id,req,workspace=null,{archive=true}={}) {
   await expireTimedOutTasks(env,user.id);
   const task=await visibleTask(env,user,id,workspace);
   if(task.mode==='video')return await videoTaskResult(env,user,task,req);
@@ -997,7 +1001,7 @@ async function taskResult(env,user,id,req,workspace=null) {
   const error=data.status==='failed'?JSON.stringify(explainUpstreamError(data)):null;
   await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=?,charged=COALESCE(?,charged),balance=COALESCE(?,balance) WHERE id=? AND status<>'timed_out' AND results_ready=0 AND (status<>'succeeded' OR ?='succeeded')`,data.status,error,now(),data.result?.jitu?.charged??null,data.result?.jitu?.balance??null,task.id,data.status);
   let saved=await visibleTask(env,user,id);
-  if(saved.status==='succeeded'&&!saved.results_ready&&data.status==='succeeded')saved=await archiveTaskResult(env,user,saved,data.result);
+  if(archive&&saved.status==='succeeded'&&!saved.results_ready&&data.status==='succeeded')saved=await archiveTaskResult(env,user,saved,data.result);
   return {task:publicTask(saved),result:saved.status==='succeeded'?(saved.results_ready?savedResult(saved):removeDeletedImages(saved,data.result)||savedResult(saved)):undefined};
 }
 async function videoTaskResult(env,user,task,req) {
@@ -1047,12 +1051,72 @@ export function safeImageURL(raw) {
   const host=u.hostname.replace(/^\[|\]$/g,'').toLowerCase();assert(['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.port,'图片下载地址不安全，已停止下载。',502);
   assert(host.includes('.')&&!host.includes(':')&&!/^\d+(\.\d+){3}$/.test(host)&&!/(^|\.)(localhost|local|internal|test|invalid|onion)$/.test(host)&&!host.endsWith('.local')&&!host.endsWith('.internal'),'图片下载地址不安全，已停止下载。',502);return u;
 }
+async function openResultImage(raw,requestSignal){
+ const idle=new AbortController();
+ const deadlines=[idle.signal,AbortSignal.timeout(requestSignal?240000:90000)];
+ if(requestSignal)deadlines.push(requestSignal);
+ const signal=AbortSignal.any(deadlines);
+ async function waitForBytes(action){
+  const timer=setTimeout(()=>idle.abort(),90000);
+  try{return await action();}
+  catch{
+   if(signal.aborted&&!requestSignal?.aborted)throw new AppError('原图传输超时，请稍后重试下载。',504);
+   throw new AppError('原图传输中断，请稍后重试下载。',502);
+  }finally{clearTimeout(timer);}
+ }
+ let next=safeImageURL(raw),response;
+ for(let redirects=0;redirects<4;redirects++){
+  response=await waitForBytes(()=>fetch(next.toString(),{redirect:'manual',signal}));
+  if(response.status<300||response.status>=400)break;
+  await response.body?.cancel().catch(()=>{});
+  const location=response.headers.get('location');
+  assert(location&&redirects<3,'图片下载地址已失效。',502);
+  next=safeImageURL(new URL(location,next).toString());
+ }
+ const declaredType=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+ try{
+  assert(response.ok,'图片地址暂时无法访问，请稍后重试下载。',502);
+  assert(response.body&&TYPES.has(declaredType),'返回的文件不是可下载的图片。',502);
+  assert(Number(response.headers.get('content-length')||0)<=RESULT_IMAGE_LIMIT,'图片过大，暂时无法下载。',413);
+ }catch(e){await response.body?.cancel().catch(()=>{});throw e;}
+ const reader=response.body.getReader();
+ const prefix=new Uint8Array(24),queued=[];
+ let size=0,type;
+ async function read(){
+  const part=await waitForBytes(()=>reader.read());
+  if(!part.done){
+   size+=part.value.byteLength;
+   assert(size<=RESULT_IMAGE_LIMIT,'图片过大，暂时无法下载。',413);
+  }
+  return part;
+ }
+ try{
+  while(size<prefix.length){
+   const offset=size,{value,done}=await read();
+   if(done)break;
+   prefix.set(value.subarray(0,prefix.length-offset),offset);
+   queued.push(value);
+  }
+  type=imageInfo(prefix.subarray(0,size)).type;
+ }catch(e){await reader.cancel().catch(()=>{});throw e;}
+ const body=new ReadableStream({
+  async pull(controller){
+   if(queued.length){controller.enqueue(queued.shift());return;}
+   try{
+    const {done,value}=await read();
+    if(done)controller.close();else controller.enqueue(value);
+   }catch(e){controller.error(e);await reader.cancel().catch(()=>{});}
+  },
+  cancel(reason){return reader.cancel(reason);}
+ },{highWaterMark:0});
+ return {body,type};
+}
 async function resultImageBytes(item) {
   let bytes,type;
   if(item.b64_json){assert(typeof item.b64_json==='string' && item.b64_json.length<=90*1024*1024,'图片过大，暂时无法下载。',413);try{const str=atob(item.b64_json);bytes=Uint8Array.from(str,c=>c.charCodeAt(0));}catch{throw new AppError('返回的图片内容无法读取。',502);}type=imageInfo(bytes).type;}
-  else if(item.url){let next=safeImageURL(item.url),response;for(let n=0;n<4;n++){response=await fetch(next.toString(),{redirect:'manual',signal:AbortSignal.timeout(90000)});if(response.status>=300&&response.status<400){assert(response.headers.get('location'),'图片下载地址已失效。',502);next=safeImageURL(new URL(response.headers.get('location'),next).toString());continue;}break;}assert(response.ok,'图片地址暂时无法访问，请稍后重试下载。',502);type=(response.headers.get('content-type')||'').split(';')[0];assert(TYPES.has(type),'返回的文件不是可下载的图片。',502);assert(Number(response.headers.get('content-length')||0)<=64*1024*1024,'图片过大，暂时无法下载。',413);const reader=response.body.getReader();let size=0;const chunks=[];for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>64*1024*1024){await reader.cancel();throw new AppError('图片过大，暂时无法下载。',413);}chunks.push(value);}bytes=new Uint8Array(size);let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.length;}type=imageInfo(bytes).type;}
+  else if(item.url){const image=await openResultImage(item.url);type=image.type;bytes=new Uint8Array(await new Response(image.body).arrayBuffer());}
   else throw new AppError('这次结果没有可下载的图片。',502);
-  assert(bytes.byteLength<=64*1024*1024,'图片过大，暂时无法保存。',413);
+  assert(bytes.byteLength<=RESULT_IMAGE_LIMIT,'图片过大，暂时无法保存。',413);
   return {bytes,type};
 }
 function resultsBucket(env){return env.RESULTS_BUCKET||env.BUCKET;}
@@ -1110,14 +1174,18 @@ async function storedImage(env,user,task,index) {
 }
 function imageResponse(bytes,type,id,index){
  const ext=type==='image/jpeg'?'jpg':type.split('/')[1];
- return new Response(bytes,{headers:{'Content-Type':type,'Content-Disposition':`attachment; filename="image-meow-${id}-${index+1}.${ext}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
+ return new Response(bytes,{headers:{'Content-Type':type,'Content-Disposition':`attachment; filename="image-meow-${id}-${index+1}.${ext}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','X-Accel-Buffering':'no'}});
 }
 async function downloadImage(env,user,workspace,id,index,req) {
  assert(Number.isInteger(index)&&index>=0&&index<16,'图片序号无效。');
  let task=await visibleTask(env,user,id,workspace);assert(task.mode!=='video','这条创作结果是视频。',404);assert(!resultDeleted(task,index),'这张图片已删除。',404);let stored=await storedImage(env,user,task,index);if(stored)return stored;
- const result=await taskResult(env,user,id,req);assert(result.task.status==='succeeded','图片还没有生成完成或未保存的结果已过期。',409);
- task=await visibleTask(env,user,id);assert(!resultDeleted(task,index),'这张图片已删除。',404);stored=await storedImage(env,user,task,index);if(stored)return stored;
+ let result;
+ try{result=await taskResult(env,user,id,req,workspace,{archive:false});}
+ catch(e){if(e instanceof AppError&&e.status===504)throw new AppError('暂时无法连接即图获取原图，请稍后重试下载。',504);throw e;}
+ assert(result.task.status==='succeeded','图片还没有生成完成或未保存的结果已过期。',409);
+ task=await visibleTask(env,user,id,workspace);assert(!resultDeleted(task,index),'这张图片已删除。',404);stored=await storedImage(env,user,task,index);if(stored)return stored;
  const item=result.result?.data?.[index];assert(item&&(item.b64_json||item.url),'这张图片尚未保存，供应商结果也可能已过期。',404);
+ if(!item.b64_json){const {body,type}=await openResultImage(item.url,req.signal);return imageResponse(body,type,id,index);}
  const {bytes,type}=await resultImageBytes(item);return imageResponse(bytes,type,id,index);
 }
 // Only queries existing tasks; never submits a new paid generation.

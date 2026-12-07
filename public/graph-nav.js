@@ -204,6 +204,7 @@ export function mountGraphNav({studio, surface, onAction, geometry}) {
     async function perform(entries, action) {
       if (busy) return;
       busy = true;
+      if (action === 'download') download.textContent = '正在下载…';
       updateSelection();
       const version = overlayVersion;
       try {
@@ -228,7 +229,11 @@ export function mountGraphNav({studio, surface, onAction, geometry}) {
         }
         if (version === overlayVersion && action === 'action') close(true);
       } catch (error) { showError(error); }
-      finally { busy = false; if (version === overlayVersion) render(); }
+      finally {
+        busy = false;
+        if (action === 'download') download.textContent = '下载';
+        if (version === overlayVersion) render();
+      }
     }
 
     function preview(item) {

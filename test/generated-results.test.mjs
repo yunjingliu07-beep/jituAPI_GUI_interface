@@ -53,6 +53,36 @@ test('URL results are downloaded with redirect checks; partial success is retain
   assert.equal((await a.query(task.id,{})).task.status,'succeeded');
  }finally{mock.restore();a.db.raw.close();}
 });
+test('a slow unsaved original streams independently of the other results and can be downloaded again', {timeout:3000},async()=>{
+ const mock=mockUpstream(),a=await setup(),base=globalThis.fetch;try{
+  const task=await a.create({...input,n:2}),selected='https://images.example/selected.png',other='https://images.example/other.png';
+  const fetched=[];
+  let source;
+  globalThis.fetch=async(url,options)=>{
+   if(String(url).includes('/tasks/'))return Response.json({status:'succeeded',result:{data:[{url:other},{url:selected}]}});
+   if(url===other)assert.fail('downloading a single original must skip the other result');
+   if(url!==selected)return base(url,options);
+   fetched.push(url);
+   return new Response(new ReadableStream({start(controller){source=controller;source.enqueue(PNG.subarray(0,24));}}),{headers:{'content-type':'image/png'}});
+  };
+  const download=()=>a.req(`/api/tasks/${task.id}/images/1`,{headers:{'x-jitu-key':key}});
+  const broken=await download();
+  assert.equal(broken.status,200);
+  assert.equal(broken.headers.get('x-accel-buffering'),'no');
+  assert.match(broken.headers.get('content-disposition'),/-2\.png/);
+  const reader=broken.body.getReader();
+  assert.deepEqual(Buffer.from((await reader.read()).value),PNG.subarray(0,24));
+  source.error(Error('interrupted upstream body'));
+  await assert.rejects(reader.read(),/原图传输中断/);
+  const retried=await download();
+  const bytes=retried.arrayBuffer();
+  source.enqueue(PNG.subarray(24));source.close();
+  assert.deepEqual(Buffer.from(await bytes),PNG);
+  assert.deepEqual(fetched,[selected,selected]);
+  assert.equal(a.bucket.objects.size,0);
+  assert.equal(mock.jobs.size,1);
+ }finally{mock.restore();a.db.raw.close();}
+});
 test('saving results counts toward quota and removes the oldest conversation and its generated files',async()=>{
  const mock=mockUpstream(),a=await setup();try{
   const oldest=await a.create();await a.complete(oldest);const oldKey=[...a.bucket.objects.keys()][0];

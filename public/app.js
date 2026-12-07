@@ -44,9 +44,16 @@ function resetWorkspace(){restoredWorkspace=false;board?.reset();epoch++;activit
 async function api(path,opts={}){
  const requestEpoch=epoch;const headers={...opts.headers};const profileId=opts.profileId||selectedApiId;if(!path.startsWith('/api/admin/')&&path!=='/api/node-assist'){if(profileId)headers['X-API-Profile']=profileId;else if(apiKey&&!apiKey.startsWith('profile:'))headers['X-Jitu-Key']=apiKey;}const {profileId:_profileId,...requestOptions}=opts;opts=requestOptions;
  if(opts.body&&!(opts.body instanceof FormData)){headers['Content-Type']='application/json';opts={...opts,body:JSON.stringify(opts.body)}}
- let response;try{response=await fetch(workspaceAPI(path),{...opts,headers,credentials:'same-origin'})}catch{const e=new Error('网络连接中断，请检查网络后恢复原提交或再次查询。');e.status=0;throw e}
- if(opts.blob&&response.ok)return response.blob();
- let data;try{data=await response.json()}catch{const e=new Error('服务暂时没有返回可读取的结果，请稍后核对原任务。');e.status=response.status>=400?response.status:502;throw e}
+ const imageTransfer=opts.blob&&/^\/api\/tasks\/[^/]+\/images\/\d+$/.test(path);
+ const imageRetry='图片传输暂时中断，请再次点击下载或重新加载。';
+ let response;
+ try{
+  response=await fetch(workspaceAPI(path),{...opts,headers,credentials:'same-origin'});
+  if(opts.blob&&response.ok)return await response.blob();
+ }catch{
+  const e=new Error(imageTransfer?imageRetry:'网络连接中断，请检查网络后恢复原提交或再次查询。');e.status=0;throw e;
+ }
+ let data;try{data=await response.json()}catch{const e=new Error(imageTransfer?imageRetry:'服务暂时没有返回可读取的结果，请稍后核对原任务。');e.status=response.status>=400?response.status:502;throw e}
  if(!response.ok){if(response.status===401&&!path.includes('/auth/')&&requestEpoch===epoch){user=null;apiKey='';resetWorkspace();updateIdentity();openDialog('#auth-dialog')}
  const e=new Error(data.error||'操作未完成，请稍后重试。');e.status=response.status;e.errorInfo=data.errorInfo;throw e}return data;
 }
@@ -363,7 +370,56 @@ function firstImageIndex(task){
  return index;
 }
 function hasSavedImage(task,index=firstImageIndex(task)){return task.savedImages?.some(f=>f.index===index)||false;}
-async function loadImage(task,index,force=false){if(task.deletedImages?.includes(index)||!apiKey&&!hasSavedImage(task,index)||task.conversationId!==activeId&&!force)return;const id=task.id+':'+index;if(images.has(id))return;const token=epoch,loading={loading:true};images.set(id,loading);try{const blob=await api(`/api/tasks/${task.id}/images/${index}`,{blob:true});if(token!==epoch||images.get(id)!==loading)return;const url=URL.createObjectURL(blob);images.set(id,{blob,url,ext:blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]||'png'});updateTurn(tasks.get(task.id)||task);if(index===firstImageIndex(task))renderSidebar()}catch(e){if(token!==epoch||images.get(id)!==loading)return;images.set(id,{error:e.message});updateTurn(tasks.get(task.id)||task)}}
+function loadImage(task,index,force=false){
+ if(task.deletedImages?.includes(index)||!apiKey&&!hasSavedImage(task,index)||task.conversationId!==activeId&&!force)return;
+ return readResultImage(task.id,index,task);
+}
+function readResultImage(id,index,task){
+ const key=id+':'+index,existing=images.get(key);
+ if(existing)return existing.promise||existing;
+ const token=epoch,loading={loading:true};
+ images.set(key,loading);
+ loading.promise=(async()=>{
+  let item;
+  try{
+   const blob=await api(`/api/tasks/${id}/images/${index}`,{blob:true});
+   if(token!==epoch||images.get(key)!==loading)return;
+   const url=URL.createObjectURL(blob);
+   item={blob,url,ext:blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]||'png'};
+  }catch(e){
+   if(token!==epoch||images.get(key)!==loading)return;
+   item={error:e.message};
+  }
+  images.set(key,item);
+  const latest=tasks.get(id)||task;
+  if(latest){
+   updateTurn(latest);
+   if(item.url&&index===firstImageIndex(latest))renderSidebar();
+  }
+  return item;
+ })();
+ return loading.promise;
+}
+const pendingImageDownloads=new Map();
+async function downloadResultImage(id,index){
+ const key=id+':'+index,token=epoch,task=tasks.get(id);
+ if(task?.deletedImages?.includes(index))throw Error('这张图片已删除。');
+ const cached=images.get(key);
+ const filename=ext=>`image-meow-${id}-${index+1}.${ext}`;
+ if(cached?.url){download(cached.url,filename(cached.ext));return;}
+ if(pendingImageDownloads.get(key)===token)return;
+ pendingImageDownloads.set(key,token);
+ if(cached?.error)images.delete(key);
+ toast('正在读取原图，网络较慢时可能需要几分钟…');
+ try{
+  const item=await readResultImage(id,index,task);
+  if(token!==epoch||!item||images.get(key)!==item)return;
+  if(item.error)throw Error(item.error);
+  download(item.url,filename(item.ext));
+ }finally{
+  if(pendingImageDownloads.get(key)===token)pendingImageDownloads.delete(key);
+ }
+}
 function expireLocalTasks(){for(const task of tasks.values()){if(!videoMode(task)&&running(task)&&task.createdAt+1200<=Date.now()/1000){const rt=runtime(task.id);rt.paused=true;rt.submitting=false;rt.queryError=null;pending.delete(task.idempotencyKey);upsertTask({...task,status:'timed_out'});}}}
 setInterval(expireLocalTasks,1000);
 function upsertTask(task){if(!videoMode(task)&&running(task)&&task.createdAt+1200<=Date.now()/1000)task={...task,status:'timed_out'};if(deletedConversationIds.has(task.conversationId)||deletedTaskRequests.has(task.idempotencyKey||task.id))return;task=preserveDeletedImages(task);tasks.set(task.id,task);if(task.references?.length)inputSnapshots.delete(task.idempotencyKey);const t=threads.get(task.conversationId);if(t){t.updatedAt=Math.max(t.updatedAt,task.createdAt);t.local=false}renderSidebar();updateTurn(task)}
@@ -556,13 +612,13 @@ function applyCanvasDeletion(data){
 }
 function imageResult(task,index,retry=false){
  const key=task.id+':'+index;
- if(retry)images.delete(key);
+ if(retry&&images.get(key)?.error)images.delete(key);
  if(!images.has(key)){
   if(!apiKey&&!hasSavedImage(task,index))return {error:'连接 API 后查看未保存的图片。'};
   loadImage(task,index);
  }
  return images.get(key);
 }
-const board=isCanvas?(await import('/canvas.js')).mountCanvas({imageResult,applyCanvasDeletion,api,icon,ratioPreview,modelName,current,submitGraphNode,requireKey,defaults,models:()=>models,allTasks:()=>[...tasks.values()],threads:()=>[...threads.values()],switchThread,renameConversation,setSidebarOpen,openGuide,reedit:reeditTask,deleteBoard:id=>{menuConversationId=id;$('#menu-delete').click()},download,rows:()=>threadTasks(activeId),user:()=>user,ensure:ensureRemoteConversation,requireUser,addFiles,renderFiles,updateComposerState,renderTurn,previewImage,toast,refreshStorage,renderSettings,updateSize}):null;
+const board=isCanvas?(await import('/canvas.js')).mountCanvas({imageResult,applyCanvasDeletion,api,icon,ratioPreview,modelName,current,submitGraphNode,requireKey,defaults,models:()=>models,allTasks:()=>[...tasks.values()],threads:()=>[...threads.values()],switchThread,renameConversation,setSidebarOpen,openGuide,reedit:reeditTask,deleteBoard:id=>{menuConversationId=id;$('#menu-delete').click()},download,downloadResultImage,rows:()=>threadTasks(activeId),user:()=>user,ensure:ensureRemoteConversation,requireUser,addFiles,renderFiles,updateComposerState,renderTurn,previewImage,toast,refreshStorage,renderSettings,updateSize}):null;
 activeId=newThread();render();updateIdentity();renderStorage();try{updateFeed=await api('/api/updates');}catch{}try{authConfig=await api('/api/config');selectAuth(authMode);}catch{$('#auth-service-note').textContent='暂时无法确认邮件服务状态，请稍后重试。';}try{const d=await api('/api/me');user=d.user;updateIdentity();if(user){await loadAPIProfiles();await refreshStorage(false);await loadHistory();if(!hasSeenGuide())openGuide(false)}else if(!hasSeenGuide())openGuide(false)}catch(e){toast(e.message)}
 announcementsReady=true;queueAnnouncements();

@@ -803,7 +803,11 @@ export function mountGraph(h){
    if(!m)return null;
    return {label:t.prompt+(i?' · '+(i+1):''),detail:new Date(t.createdAt*1000).toLocaleString(),...m,
     action:async()=>{const board=b(),p=center();const file=await app.api(m.url,{blob:true});const item=await persistFile(board,new File([file],m.name,{type:file.type}),p);if(board===b())h.draw();return item;},
-    download:async()=>{const file=await app.api(m.url,{blob:true});const url=URL.createObjectURL(file);app.download(url,'image-meow-'+t.id+'-'+(i+1)+'.'+file.type.split('/')[1]);setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    download:t.mode==='video'?async()=>{
+     const file=await app.api(m.url,{blob:true}),url=URL.createObjectURL(file);
+     app.download(url,'image-meow-'+t.id+'-'+(i+1)+'.'+file.type.split('/')[1]);
+     setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }:()=>downloadMedia(m)
    };
   }).filter(Boolean));
  }
@@ -889,14 +893,12 @@ export function mountGraph(h){
   const bounds=b().nodes.get(key).getBoundingClientRect();
   context(key,event?.clientX??bounds.left+24,event?.clientY??bounds.top+36);
  }
- async function downloadMedia(item){
-  const result=/^\/api\/tasks\/([a-f0-9-]{36})\/(images\/(\d+)|video)$/.exec(item.url);
-  if(result&&item.type.startsWith('video/')){app.download(item.url+'?download','image-meow-'+result[1]+'.mp4');return;}
-  if(!result){app.download(item.url,item.name||'image-meow');return;}
-  const blob=await app.api(item.preview||item.url,{blob:true}),url=URL.createObjectURL(blob);
-  const ext=blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]||'png';
-  app.download(url,`image-meow-${result[1]}-${Number(result[3])+1}.${ext}`);
-  setTimeout(()=>URL.revokeObjectURL(url),1000);
+ function downloadMedia(item){
+  const result=/^\/api\/tasks\/([a-f0-9-]{36})\/(?:images\/(\d+)|video)$/.exec(item.url);
+  if(!result)return app.download(item.url,item.name||'image-meow');
+  const [,id,index]=result;
+  if(index==null)return app.download(item.url+'?download',`image-meow-${id}.mp4`);
+  return app.downloadResultImage(id,Number(index));
  }
  function onDraw(){if(boardId!==b()?.thread.id)offBoard();finishDraw();}
  return {renderNodes,renderTask,renderAsset:key=>{const n=box(key),t=task(n?.request);if(!t)return false;renderNode(key,n,t);return true;},startDraw:()=>legacyTasks.clear(),finishDraw:onDraw,overlay,owns,close,selectionGroup,pan:()=>space,inspect,activate,runGroup,

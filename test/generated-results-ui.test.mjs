@@ -16,6 +16,31 @@ test('saved images and old thumbnails load without a selected API; unsaved expir
  images.clear();tasks.set('old',{...stored,id:'old',savedImages:[],resultsSaved:false});calls.length=0;
  vm.runInContext('ensureRecentThumbnails()',context);await new Promise(r=>setImmediate(r));assert.deepEqual(calls,['/api/tasks/saved/images/0']);
 });
+test('canvas downloads join an in-flight original, reuse it and can retry a failed transfer',async()=>{
+ const images=new Map(),downloads=[],notices=[],tasks=new Map([[stored.id,stored]]);
+ let release,reject,requests=0;
+ const context=vm.createContext({apiKey:'',selectedApiId:null,activeId:'chat',epoch:1,images,tasks,FormData,workspaceAPI:path=>path,
+  fetch:async()=>{
+   requests++;
+   const body=new Promise((resolve,fail)=>{release=resolve;reject=fail;});
+   return {ok:true,blob:()=>body};
+  },URL:{createObjectURL:()=> 'blob:original'},updateTurn(){},renderSidebar(){},toast:text=>notices.push(text),download:(url,name)=>downloads.push([url,name])});
+ vm.runInContext(extract('async function api(','const activity=')+extract('function firstImageIndex','function expireLocalTasks'),context);
+ const preview=vm.runInContext('loadImage(tasks.get("saved"),0)',context);
+ const failed=vm.runInContext('downloadResultImage("saved",0)',context);
+ reject(Error('connection closed while reading the body'));
+ await assert.rejects(failed,/图片传输暂时中断.*再次点击下载/);
+ await preview;
+ assert.equal(requests,1);
+ const retry=vm.runInContext('downloadResultImage("saved",0)',context);
+ await vm.runInContext('downloadResultImage("saved",0)',context);
+ release(new Blob(['original'],{type:'image/jpeg'}));
+ await retry;
+ await vm.runInContext('downloadResultImage("saved",0)',context);
+ assert.equal(requests,2);
+ assert.equal(notices.length,2);
+ assert.deepEqual(downloads,Array(2).fill(['blob:original','image-meow-saved-1.jpg']));
+});
 class Element{
  constructor(){this.style={};this.classList={add(){}};this.children=[];this.nodes=new Map();this.innerHTML='';this.listeners={};}
  append(...children){this.children.push(...children);}
