@@ -29,7 +29,7 @@ dig +short canvas.imagemeow.top A
 - Nginx 配置文件为 `/etc/nginx/sites-available/image-meow.conf`。
 - `/etc/image-meow/server.env` 中的来源应为 `PUBLIC_ORIGIN=https://imagemeow.top`。
 - 三个域名共用香港机上的 Node.js 后端和数据库。证书涵盖三个域名，目录为 `/etc/letsencrypt/live/imagemeow.top/`，ACME 验证目录为 `/var/www/image-meow-acme`。上线命令见[双工作区域名](ubuntu-deployment.md#双工作区域名)。
-- `imagemeow.top` 显示工作区选择页。`chat.imagemeow.top` 打开对话生图，`canvas.imagemeow.top` 打开无限画布。账号、API 配置和创作记录共用，两个子域名各自保存登录状态。
+- `imagemeow.top` 显示工作区选择页。`chat.imagemeow.top` 打开对话生图，`canvas.imagemeow.top` 打开无限画布。账号、API 配置和存储额度共用，两个子域名各自保存登录状态和创作记录。
 
 ```bash
 sudo nginx -t &&

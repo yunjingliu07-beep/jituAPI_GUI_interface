@@ -6,6 +6,9 @@ function hydrate(root=document){root.querySelectorAll('[data-icon]').forEach(e=>
 const isCanvas = document.body.dataset.workspace === 'canvas';
 const workspaceItem = isCanvas ? '画布' : '会话';
 const historyKey = () => (isCanvas ? 'image-meow-board:' : 'image-meow-chat:') + user.email;
+const workspaceAPI = path => !isCanvas && /^\/api\/(?:conversations|tasks)(?:\/|\?|$)/.test(path)
+ ? path.replace('/api/', '/api/workspaces/chat/')
+ : path;
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const defaults=()=>({model:'gpt-image-2.5-flare',ratio:'1:1',customRatioWidth:16,customRatioHeight:9,resolution:1024,count:1,mode:'text',videoModel:'muse-video',videoSeconds:4,videoRatio:'16:9'});
@@ -41,7 +44,7 @@ function resetWorkspace(){restoredWorkspace=false;board?.reset();epoch++;activit
 async function api(path,opts={}){
  const requestEpoch=epoch;const headers={...opts.headers};const profileId=opts.profileId||selectedApiId;if(!path.startsWith('/api/admin/')&&path!=='/api/node-assist'){if(profileId)headers['X-API-Profile']=profileId;else if(apiKey&&!apiKey.startsWith('profile:'))headers['X-Jitu-Key']=apiKey;}const {profileId:_profileId,...requestOptions}=opts;opts=requestOptions;
  if(opts.body&&!(opts.body instanceof FormData)){headers['Content-Type']='application/json';opts={...opts,body:JSON.stringify(opts.body)}}
- let response;try{response=await fetch(path,{...opts,headers,credentials:'same-origin'})}catch{const e=new Error('网络连接中断，请检查网络后恢复原提交或再次查询。');e.status=0;throw e}
+ let response;try{response=await fetch(workspaceAPI(path),{...opts,headers,credentials:'same-origin'})}catch{const e=new Error('网络连接中断，请检查网络后恢复原提交或再次查询。');e.status=0;throw e}
  if(opts.blob&&response.ok)return response.blob();
  let data;try{data=await response.json()}catch{const e=new Error('服务暂时没有返回可读取的结果，请稍后核对原任务。');e.status=response.status>=400?response.status:502;throw e}
  if(!response.ok){if(response.status===401&&!path.includes('/auth/')&&requestEpoch===epoch){user=null;apiKey='';resetWorkspace();updateIdentity();openDialog('#auth-dialog')}
@@ -265,7 +268,7 @@ function renderVideoTurn(task,response){
  if(task.status==='expired'){
   response.innerHTML='<div class="error-box"><h3>视频文件已过期</h3><p>即图保留成片 24 小时。可复用这次的提示词和参考图继续创作。</p></div><div class="reply-actions"><button data-reuse>重新编辑</button></div>';
  }else if(task.status==='succeeded'){
-  const path='/api/tasks/'+task.id+'/video';
+  const path=workspaceAPI('/api/tasks/'+task.id+'/video');
   response.innerHTML=`<div class="status">${icon('check')}视频已完成</div><video class="video-result" controls playsinline preload="none" aria-label="播放生成的视频"></video><div class="video-playback-status" role="status" hidden></div><p class="result-foot">即图保留成片 24 小时，请及时下载。${task.charged!=null?' · 实际扣费 ¥'+Number(task.charged).toFixed(2):''}</p><div class="reply-actions"><a href="${path}?download" download>${icon('download')}下载视频</a><button type="button" data-continue>${icon('plus')}继续创作</button><button data-reuse>${icon('edit')}重新编辑</button><button data-copy>${icon('copy')}复制提示词</button></div>`;
   const player=response.querySelector('video'),notice=response.querySelector('.video-playback-status');
   player.addEventListener('error',async()=>{

@@ -36,7 +36,7 @@ async function launch(dataDir,mail,serverOrigin=origin){
  }};
 }
 
-test('production hosts open the right workspace and share account history with separate logins',async()=>{
+test('production hosts share accounts and API profiles while isolating workspace history and media',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'meow-workspaces-'));
  const home='https://imagemeow.top',chat='https://chat.imagemeow.top',canvas='https://canvas.imagemeow.top';
  const mock=mockUpstream();
@@ -73,14 +73,59 @@ test('production hosts open the right workspace and share account history with s
   assert.equal(chatLogin.status,200);
   assert.match(chatLogin.headers.get('set-cookie'),/^__Host-jitu=/);
   assert.doesNotMatch(chatLogin.headers.get('set-cookie'),/Domain=/i);
-  const id=crypto.randomUUID();
-  const created=await app.request('/api/conversations',{body:{id,title:'Shared workspace history'},headers:at(chat)});
-  assert.equal(created.status,201);
+  const chatCookie=chatLogin.headers.get('set-cookie').split(';')[0];
   assert.equal((await app.request('/api/conversations',{headers:at(canvas,{cookie:''})})).status,401);
-  assert.equal((await app.request('/api/auth/password/login',{body:account,headers:at(canvas,{cookie:''})})).status,200);
-  const list=await (await app.request('/api/conversations',{headers:at(canvas)})).json();
-  assert(list.conversations.some(item=>item.id===id));
-  assert.equal((await app.request('/api/conversations/'+id,{method:'PATCH',body:{title:'Incorrect origin'},headers:at(canvas,{origin:chat})})).status,403);
+  const canvasLogin=await app.request('/api/auth/password/login',{body:account,headers:at(canvas,{cookie:''})});
+  assert.equal(canvasLogin.status,200);
+  const headersFor={chat:at(chat,{cookie:chatCookie}),canvas:at(canvas,{cookie:canvasLogin.headers.get('set-cookie').split(';')[0]})};
+  const request=(workspace,path,options={})=>app.request(path,{...options,headers:{...headersFor[workspace],...options.headers}});
+
+  const profileResponse=await request('chat','/api/api-profiles',{body:{name:'Common provider',key:'sk-shared-workspace-provider'}});
+  assert.equal(profileResponse.status,201);
+  const profile=(await profileResponse.json()).profile;
+  const profiles=await (await request('canvas','/api/api-profiles')).json();
+  assert(profiles.profiles.some(item=>item.id===profile.id));
+
+  const conversationIds={chat:crypto.randomUUID(),canvas:crypto.randomUUID()};
+  const tasks={};
+  for(const [workspace,id] of Object.entries(conversationIds)){
+   const collection=workspace==='chat'?'/api/workspaces/chat':'/api';
+   assert.equal((await request(workspace,collection+'/conversations',{body:{id,title:workspace}})).status,201);
+   const body=new FormData();
+   for(const [key,value] of Object.entries({conversationId:id,mode:'edit',model:'gpt-image-2.5-flare',prompt:workspace,size:'1024x1024',n:1}))body.set(key,String(value));
+   body.set('image',new File([PNG],'reference.png',{type:'image/png'}));
+   const headers={'x-api-profile':profile.id,'idempotency-key':crypto.randomUUID()};
+   const submission=await request(workspace,collection+'/tasks',{body,headers});
+   const submitted=await submission.json();
+   assert.equal(submission.status,202,JSON.stringify(submitted));
+   tasks[workspace]={id:submitted.task.id,body,headers};
+  }
+  for(const workspace of ['chat','canvas']){
+   const other=workspace==='chat'?'canvas':'chat';
+   const own=conversationIds[workspace],foreign=conversationIds[other];
+   const ids=await (await request(workspace,'/api/conversations')).json();
+   assert.deepEqual(ids.conversations.map(item=>item.id),[own]);
+   const history=await (await request(workspace,'/api/tasks')).json();
+   assert.deepEqual(history.tasks.map(item=>item.id),[tasks[workspace].id]);
+   assert.equal((await request(workspace,'/api/conversations',{body:{id:foreign,title:'Other workspace'}})).status,404);
+   assert.equal((await request(workspace,'/api/conversations/'+foreign,{method:'PATCH',body:{pinned:true}})).status,404);
+   assert.equal((await request(workspace,'/api/conversations/'+foreign,{method:'DELETE'})).status,404);
+   const prefix='/api/tasks/'+tasks[other].id;
+   for(const path of [prefix,prefix+'/references/0',prefix+'/images/0',prefix+'/video']){
+    assert.equal((await request(workspace,path)).status,404);
+   }
+   assert.equal((await request(workspace,'/api/tasks',{body:tasks[other].body,headers:tasks[other].headers})).status,404);
+   const original=await request(workspace,'/api/tasks/'+tasks[workspace].id+'/references/0');
+   assert.equal(original.status,200);
+   assert.deepEqual(Buffer.from(await original.arrayBuffer()),PNG);
+  }
+  assert.equal((await request('canvas','/api/workspaces/chat/tasks')).status,404);
+  assert.equal((await request('chat','/api/canvas/'+conversationIds.canvas)).status,404);
+  assert.equal((await request('canvas','/api/canvas/'+conversationIds.chat)).status,404);
+  assert.equal((await request('canvas','/api/conversations/'+conversationIds.canvas,{method:'PATCH',body:{title:'Incorrect origin'},headers:{origin:chat}})).status,403);
+  assert.equal((await request('chat','/api/conversations/'+conversationIds.chat,{method:'DELETE'})).status,200);
+  assert.deepEqual(await (await request('chat','/api/tasks')).json(),{tasks:[]});
+  assert.equal((await (await request('canvas','/api/tasks')).json()).tasks[0].id,tasks.canvas.id);
  }finally{await app.close();mock.restore();await rm(dir,{recursive:true,force:true});}
 });
 
@@ -89,10 +134,17 @@ test('self-host migration upgrades an existing database without replacing accoun
  try{
   const db=new DatabaseSync(databaseFile(dir));
   db.exec(await readFile(new URL('../drizzle/0000_studio.sql',import.meta.url),'utf8'));
-  db.prepare('INSERT INTO users(id,email,password_hash,created_at) VALUES (?,?,?,?)').run('original-account','old@example.com','original-hash',1);db.close();
+  db.prepare('INSERT INTO users(id,email,password_hash,created_at) VALUES (?,?,?,?)').run('original-account','old@example.com','original-hash',1);
+  db.exec(await readFile(new URL('../drizzle/0001_conversations.sql',import.meta.url),'utf8'));
+  db.exec("INSERT INTO conversations(id,user_id,title,created_at,updated_at) VALUES('original-conversation','original-account','Original title',1,1)");
+  db.exec("INSERT INTO tasks(id,user_id,idempotency_key,fingerprint,mode,prompt,model,size,count,status,created_at,updated_at,conversation_id) VALUES ('original-task','original-account','original-idempotency','fingerprint','text','Original prompt','model','1024x1024',1,'failed',1,1,'original-conversation')");
+  db.close();
   migrate(dir);migrate(dir);
   const upgraded=new DatabaseSync(databaseFile(dir));
   assert.equal(upgraded.prepare('SELECT password_hash FROM users WHERE id=?').get('original-account').password_hash,'original-hash');
+  const original=upgraded.prepare('SELECT title,workspace FROM conversations WHERE id=?').get('original-conversation');
+  assert.deepEqual({...original},{title:'Original title',workspace:'canvas'});
+  assert.equal(upgraded.prepare('SELECT conversation_id FROM tasks WHERE id=?').get('original-task').conversation_id,'original-conversation');
   assert(upgraded.prepare('PRAGMA table_info(tasks)').all().some(c=>c.name==='api_key_hash'));
   assert(upgraded.prepare('PRAGMA table_info(conversations)').all().some(c=>c.name==='pinned'));
   assert(upgraded.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='last_seen_release'));

@@ -52,12 +52,12 @@ test('saved results show 2k and 4k for older image tasks with no saved settings'
 
 test('video results use a native player and download link without requesting an image',()=>{
  const article=new Element();
- const context=vm.createContext({article,task:{...stored,mode:'video',size:'9:16',uiSettings:{videoSeconds:8}},apiProfiles:[],inputSnapshots:new Map(),runtime:()=>({}),icon:()=>'',modelName:s=>s,Date,continueConversation(){}});
- vm.runInContext(mediaHelpers+extract('const esc=','const defaults=')+extract('function renderVideoTurn','function download(')+'renderTurn(task,article)',context);
+ const context=vm.createContext({article,isCanvas:false,task:{...stored,mode:'video',size:'9:16',uiSettings:{videoSeconds:8}},apiProfiles:[],inputSnapshots:new Map(),runtime:()=>({}),icon:()=>'',modelName:s=>s,Date,continueConversation(){}});
+ vm.runInContext(extract('const workspaceAPI','const $=')+mediaHelpers+extract('const esc=','const defaults=')+extract('function renderVideoTurn','function download(')+'renderTurn(task,article)',context);
  const response=article.querySelector('.turn-response');
  assert.match(article.innerHTML,/8 秒/);
  assert.match(response.innerHTML,/controls playsinline preload="none"/);
- assert.match(response.innerHTML,/\/api\/tasks\/saved\/video\?download/);
- assert.equal(response.querySelector('video').src,'/api/tasks/saved/video');
+ assert.match(response.innerHTML,/\/api\/workspaces\/chat\/tasks\/saved\/video\?download/);
+ assert.equal(response.querySelector('video').src,'/api/workspaces/chat/tasks/saved/video');
  assert(!response.innerHTML.includes('image-grid'));
 });

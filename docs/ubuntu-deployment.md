@@ -67,7 +67,7 @@ systemctl list-timers certbot.timer
 
 ## 双工作区域名
 
-先按[域名配置](custom-domain.md#dns-记录)将 `chat` 和 `canvas` 解析到香港服务器。保留现有根域名记录和 `PUBLIC_ORIGIN=https://imagemeow.top`。本次变更复用现有数据库。若服务器当前版本还缺少画布数据库迁移，按下方的迁移更新流程启动服务。
+先按[域名配置](custom-domain.md#dns-记录)将 `chat` 和 `canvas` 解析到香港服务器。保留现有根域名记录和 `PUBLIC_ORIGIN=https://imagemeow.top`。新版使用现有数据库，通过迁移为两个工作区划分创作记录。
 
 在香港机拉取代码后，开放两个子域名的 HTTP 验证入口，扩展当前证书，再启用三个域名的 HTTPS：
 
@@ -79,10 +79,10 @@ sudo certbot certonly --webroot -w /var/www/image-meow-acme \
   --cert-name imagemeow.top --expand \
   -d imagemeow.top -d chat.imagemeow.top -d canvas.imagemeow.top &&
 sudo bash deploy/ubuntu/enable-https.sh imagemeow.top --workspaces &&
-sudo systemctl restart image-meow
+sudo bash deploy/ubuntu/update.sh
 ```
 
-若服务器还有待执行的数据库迁移，将上面的最后一行改为 `sudo bash deploy/ubuntu/update.sh`。启用后核对三个地址：
+已经启用三个域名的服务器，按下方的迁移更新流程拉取并运行更新脚本即可。启用后核对三个地址：
 
 ```bash
 for host in imagemeow.top chat.imagemeow.top canvas.imagemeow.top; do
@@ -91,7 +91,7 @@ for host in imagemeow.top chat.imagemeow.top canvas.imagemeow.top; do
 done
 ```
 
-打开主站点击两个入口，使用同一账号分别登录，确认已有记录可见。用户在任一工作区删除一条记录时，另一工作区也会移除该记录。
+打开主站点击两个入口，使用同一账号分别登录。迁移前的记录保存在无限画布中。分别在两边新建创作，确认历史各自显示，并核对删除一边的记录后另一边的记录仍然可见。
 
 ## 文件位置与维护
 

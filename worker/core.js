@@ -105,7 +105,14 @@ async function taskKey(req,env,user,task){
  if(task.api_key_hash){const profile=await one(env.DB,'SELECT * FROM api_profiles WHERE user_id=? AND key_hash=?',user.id,task.api_key_hash);if(profile)return decryptAPIKey(env,profile);const selected=await requestKey(req,env,user);assert(await sha(selected.key)===task.api_key_hash,'这次任务需要原来的 API，请重新添加原密钥后查询。',422);return selected.key;}
  return (await requestKey(req,env,user)).key;
 }
-async function visibleTask(env,user,id){const task=await one(env.DB,'SELECT tasks.* FROM tasks LEFT JOIN conversations c ON c.id=COALESCE(tasks.conversation_id,tasks.id) WHERE tasks.id=? AND tasks.user_id=? AND c.deleted_at IS NULL',id,user.id);assert(task,'找不到这次创作记录。',404);return task;}
+const taskConversationJoin='LEFT JOIN conversations c ON c.id=COALESCE(t.conversation_id,t.id) AND c.user_id=t.user_id';
+const taskWorkspace="COALESCE(c.workspace,'canvas')";
+async function visibleTask(env,user,id,workspace=null){
+ const task=await one(env.DB,`SELECT t.* FROM tasks t ${taskConversationJoin}
+   WHERE t.id=? AND t.user_id=? AND c.deleted_at IS NULL AND (? IS NULL OR ${taskWorkspace}=?)`,id,user.id,workspace,workspace);
+ assert(task,'找不到这次创作记录。',404);
+ return task;
+}
 const canvasKey=(owner,board,id)=>`canvas/${owner}/${board}/${id}`;
 const graphKey=/^(?:asset|task|ref|node):[a-zA-Z0-9:-]{1,100}$/;
 const mediaPath=/^\/api\/(?:canvas\/[a-f0-9-]{36}\/[a-f0-9-]{36}|tasks\/[a-f0-9-]{36}\/(?:images\/\d+|references\/\d+|video))$/;
@@ -298,12 +305,12 @@ async function deleteCanvasNodes(req,env,user,id,layout,check){
 
 const validCoordinate=n=>Number.isFinite(n)&&Math.abs(n)<=1e8;
 async function handleCanvas(req,env,user,id,assetId){
- const findBoard=()=>one(env.DB,'SELECT canvas_layout FROM conversations WHERE user_id=? AND id=? AND deleted_at IS NULL',user.id,id);
+ const findBoard=()=>one(env.DB,"SELECT canvas_layout FROM conversations WHERE user_id=? AND id=? AND deleted_at IS NULL AND workspace='canvas'",user.id,id);
  const board=await findBoard();
  if(!board){
   const legacy=await one(env.DB,'SELECT prompt FROM tasks WHERE user_id=? AND id=? AND conversation_id IS NULL',user.id,id);
-  assert(legacy,'找不到这张画布。',404);await checkConversationTarget(env,user,id);
-  await ensureConversation(env.DB,user,id,legacy.prompt);
+  assert(legacy,'找不到这张画布。',404);
+  await ensureConversation(env,user,'canvas',id,legacy.prompt);
  }
  const lookup=()=>one(env.DB,'SELECT id,name,type,size,x,y,ready FROM canvas_assets WHERE user_id=? AND conversation_id=? AND id=?',user.id,id,assetId);
  if(req.method==='GET'){
@@ -517,6 +524,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.07.4',date:'2026-12-07',title:'独立的工作区历史',
+ changes:['对话生图和无限画布分别保存历史。已有记录保留在无限画布，新建记录保存在创建它的工作区。','两个工作区仍使用同一个账号和 API 配置。']
+},{
  version:'2026.12.07.3',date:'2026-12-07',title:'对话生图与无限画布',
  changes:['主站可以选择对话生图或无限画布，两种工作区使用同一账号、API 配置和创作记录。','对话生图可以在同一会话里逐轮生成和修改；画布继续支持素材、节点和工作流。']
 },{
@@ -727,23 +737,26 @@ function cleanSettings(raw) {
   }
   return JSON.stringify(settings);
 }
-async function checkConversationTarget(env,user,id){
+async function checkConversationTarget(env,user,workspace,id){
  assert(/^[a-f0-9-]{36}$/.test(id||''),'会话编号无效。');
- const c=await one(env.DB,'SELECT user_id,deleted_at FROM conversations WHERE id=?',id);assert(!c||(c.user_id===user.id&&!c.deleted_at),'找不到这个生图会话。',404);
- const t=await one(env.DB,'SELECT user_id FROM tasks WHERE id=? AND conversation_id IS NULL',id);assert(!t||t.user_id===user.id,'找不到这个生图会话。',404);
+ const conversation=await one(env.DB,'SELECT * FROM conversations WHERE id=?',id);
+ if(conversation){
+  assert(conversation.user_id===user.id&&!conversation.deleted_at&&conversation.workspace===workspace,'找不到这个生图会话。',404);
+  return {conversation,legacy:null};
+ }
+ const legacy=await one(env.DB,'SELECT user_id,prompt,created_at FROM tasks WHERE id=? AND conversation_id IS NULL',id);
+ assert(!legacy||(workspace==='canvas'&&legacy.user_id===user.id),'找不到这个生图会话。',404);
+ return {conversation:null,legacy};
 }
-async function ensureConversation(db,user,id,title,settings=null) {
-  assert(/^[a-f0-9-]{36}$/.test(id||''),'会话编号无效。');
-  const existing=await one(db,'SELECT * FROM conversations WHERE id=?',id);
-  assert(!existing||(existing.user_id===user.id&&!existing.deleted_at),'找不到这个生图会话。',404);
-  if(!existing) {
-    const legacy=await one(db,'SELECT * FROM tasks WHERE id=? AND conversation_id IS NULL',id);
-    assert(!legacy||legacy.user_id===user.id,'找不到这个生图会话。',404);
-    await run(db,'INSERT OR IGNORE INTO conversations (id,user_id,title,settings,created_at,updated_at) VALUES (?,?,?,?,?,?)',id,user.id,(legacy?.prompt||title).slice(0,60),settings,legacy?.created_at||now(),now());
-    const owner=await one(db,'SELECT user_id FROM conversations WHERE id=?',id);assert(owner?.user_id===user.id,'找不到这个生图会话。',404);
-    if(legacy)await run(db,'UPDATE tasks SET conversation_id=? WHERE id=? AND user_id=?',id,id,user.id);
-  }
-  return id;
+async function ensureConversation(env,user,workspace,id,title,settings=null) {
+ const {conversation,legacy}=await checkConversationTarget(env,user,workspace,id);
+ if(!conversation){
+  await run(env.DB,'INSERT OR IGNORE INTO conversations (id,user_id,title,settings,created_at,updated_at,workspace) VALUES (?,?,?,?,?,?,?)',id,user.id,(legacy?.prompt||title).slice(0,60),settings,legacy?.created_at||now(),now(),workspace);
+  const inserted=await checkConversationTarget(env,user,workspace,id);
+  assert(inserted.conversation,'找不到这个生图会话。',404);
+  if(legacy)await run(env.DB,'UPDATE tasks SET conversation_id=? WHERE id=? AND user_id=?',id,id,user.id);
+ }
+ return id;
 }
 function publicConversation(c) {let settings=null;try{settings=JSON.parse(c.settings);}catch{}return {id:c.id,title:c.title,settings,pinned:!!c.pinned,createdAt:c.created_at,updatedAt:c.updated_at};}
 function taskReferences(task) {try{const refs=JSON.parse(task.reference_files);return Array.isArray(refs)?refs:[];}catch{return [];}}
@@ -764,8 +777,8 @@ async function saveTaskReferences(env,user,task,inputs) {
   throw new AppError('参考图保存失败，请稍后恢复原提交；尚未提交生图请求。',503);
  }
 }
-async function downloadReference(env,user,id,index) {
-  const task=await visibleTask(env,user,id);
+async function downloadReference(env,user,workspace,id,index) {
+  const task=await visibleTask(env,user,id,workspace);
   assert(task.references_ready!==0,'参考图仍待保存完成，请先恢复原提交。',503);
   const reference=taskReferences(task).find(r=>r.index===index);assert(reference,'这张原参考图未保存，请重新上传。',404);
   assert(env.BUCKET,'参考图存储暂时不可用，请稍后重试。',503);
@@ -860,7 +873,7 @@ async function readVideoInput(req) {
  const taskSettings=referenceURL?JSON.stringify({...JSON.parse(uiSettings),videoReferenceURL:referenceURL}):uiSettings;
  return {p,conversationId:input.conversationId,uiSettings,taskSettings,forward:JSON.stringify(payload),fingerprints,referenceInputs};
 }
-async function createTask(req,env,user,video=false) {
+async function createTask(req,env,user,workspace,video=false) {
   const {key,profileId}=await requestKey(req,env,user), idem=req.headers.get('idempotency-key');assert(/^[a-f0-9-]{36}$/.test(idem||''),'提交标记无效，请刷新页面。');
   assert(Number(req.headers.get('content-length')||0)<=LIMIT,'上传总大小不能超过 50 MiB。',413);
   let p, forward, headers={}, fingerprints=[],conversationId=null,uiSettings=null,taskSettings=null,referenceInputs=[];
@@ -888,17 +901,17 @@ async function createTask(req,env,user,video=false) {
   const reusable=task=>task.upstream_id||['succeeded','failed','expired','timed_out'].includes(task.status)||video&&task.status==='unknown';
   const fingerprint=await sha(JSON.stringify([p.mode,p.model,p.prompt,p.n,p.size,fingerprints,await sha(key),...(conversationId?[conversationId]:[])]));
   const existing=await one(env.DB,'SELECT * FROM tasks WHERE user_id=? AND idempotency_key=?',user.id,idem);
-  if(existing){assert(existing.fingerprint===fingerprint,'恢复原提交时，请保持原来的文字、参数和图片不变。',409);if(reusable(existing))return json({task:publicTask(existing)});}
+  if(existing){await visibleTask(env,user,existing.id,workspace);assert(existing.fingerprint===fingerprint,'恢复原提交时，请保持原来的文字、参数和图片不变。',409);if(reusable(existing))return json({task:publicTask(existing)});}
   await rate(env.DB,`generate:${user.id}`,20,60);
   let task;
   await withStorageLock(env,user,async check=>{
    const current=await one(env.DB,'SELECT * FROM tasks WHERE user_id=? AND idempotency_key=?',user.id,idem);
-   if(current){assert(current.fingerprint===fingerprint,'恢复原提交时，请保持原参数不变。',409);task=current;}
+   if(current){await visibleTask(env,user,current.id,workspace);assert(current.fingerprint===fingerprint,'恢复原提交时，请保持原参数不变。',409);task=current;}
    const taskId=current?.id||uid();
    const target=current?.conversation_id||conversationId||taskId;
-   if(target){const c=await one(env.DB,'SELECT user_id,deleted_at,canvas_layout FROM conversations WHERE id=?',target);assert(!c||(c.user_id===user.id&&!c.deleted_at),'找不到这个生图会话。',404);const layout=JSON.parse(c?.canvas_layout||'{}');assert(!layout['node:'+idem]?.deleted&&!layout['task:'+idem]?.deleted,'这次创作已删除。',404);const legacy=await one(env.DB,'SELECT user_id FROM tasks WHERE id=? AND conversation_id IS NULL',target);assert(!legacy||legacy.user_id===user.id,'找不到这个生图会话。',404);}
-   const chat=await one(env.DB,'SELECT title,settings FROM conversations WHERE id=? AND user_id=?',target,user.id);
-   const legacy=chat?null:await one(env.DB,'SELECT prompt FROM tasks WHERE id=? AND user_id=? AND conversation_id IS NULL',target,user.id);
+   const {conversation:chat,legacy}=await checkConversationTarget(env,user,workspace,target);
+   const layout=JSON.parse(chat?.canvas_layout||'{}');
+   assert(!layout['node:'+idem]?.deleted&&!layout['task:'+idem]?.deleted,'这次创作已删除。',404);
    let reserve=current?0:4096+textBytes(p.prompt)+textBytes(p.model)+textBytes(p.size)+textBytes(taskSettings);
    if(!current)reserve+=chat?Math.max(0,textBytes(uiSettings||chat.settings)-textBytes(chat.settings)):512+textBytes((legacy?.prompt||p.prompt).slice(0,60))+textBytes(uiSettings);
    if(referenceInputs.length&&(!current||current.reference_files==null||current.references_ready===0)){
@@ -907,7 +920,7 @@ async function createTask(req,env,user,video=false) {
    }
    await enforceStorage(env,user,target,reserve,check);
    if(!current){
-    conversationId=await ensureConversation(env.DB,user,target,p.prompt,uiSettings);
+    conversationId=await ensureConversation(env,user,workspace,target,p.prompt,uiSettings);
     await run(env.DB,'INSERT INTO tasks (id,user_id,idempotency_key,fingerprint,mode,prompt,model,size,count,status,created_at,updated_at,conversation_id,ui_settings,api_profile_id,api_key_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',taskId,user.id,idem,fingerprint,p.mode,p.prompt,p.model,p.size,p.n,'submitting',now(),now(),conversationId,taskSettings,profileId,await sha(key));
     await run(env.DB,'UPDATE conversations SET settings=COALESCE(?,settings),updated_at=? WHERE id=? AND user_id=?',uiSettings,now(),conversationId,user.id);
     task=await one(env.DB,'SELECT * FROM tasks WHERE id=?',taskId);
@@ -963,9 +976,9 @@ async function createTask(req,env,user,video=false) {
   return json({task:publicTask(saved),result:saved.status==='succeeded'&&data.data?(saved.results_ready?savedResult(saved):removeDeletedImages(saved,data)):undefined},202);
 }
 export function publicTask(t) {if(t.mode!=='video'&&ACTIVE_TASK_STATUSES.includes(t.status)&&t.created_at+GENERATION_TIMEOUT_SECONDS<=now())t={...t,status:'timed_out',error:GENERATION_TIMEOUT_MESSAGE};const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,deletedImages:t.deleted_result_mask?Array.from({length:t.result_count||t.count},(_,index)=>index).filter(index=>resultDeleted(t,index)):[],resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:t.mode!=='video'&&t.created_at+43200<now()&&t.status==='succeeded'&&!taskResults(t).some(f=>f.ready)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
-async function taskResult(env,user,id,req) {
+async function taskResult(env,user,id,req,workspace=null) {
   await expireTimedOutTasks(env,user.id);
-  const task=await visibleTask(env,user,id);
+  const task=await visibleTask(env,user,id,workspace);
   if(task.mode==='video')return await videoTaskResult(env,user,task,req);
   if(task.results_ready)return {task:publicTask(task),result:savedResult(task)};
   const partial=taskResults(task).some(f=>f.ready);
@@ -999,8 +1012,8 @@ async function videoTaskResult(env,user,task,req) {
   status,error,now(),data.charged??data.jitu?.charged??null,data.balance??data.jitu?.balance??null,task.id,status);
  return {task:publicTask(await visibleTask(env,user,task.id))};
 }
-async function downloadVideo(env,user,id,req) {
- const task=await visibleTask(env,user,id);
+async function downloadVideo(env,user,workspace,id,req) {
+ const task=await visibleTask(env,user,id,workspace);
  assert(task.mode==='video','找不到这条视频。',404);
  assert(task.status!=='expired','即图的视频文件已过期。',410);
  assert(task.status==='succeeded'&&task.upstream_id,'视频还没有生成完成。',409);
@@ -1099,9 +1112,9 @@ function imageResponse(bytes,type,id,index){
  const ext=type==='image/jpeg'?'jpg':type.split('/')[1];
  return new Response(bytes,{headers:{'Content-Type':type,'Content-Disposition':`attachment; filename="image-meow-${id}-${index+1}.${ext}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
 }
-async function downloadImage(env,user,id,index,req) {
+async function downloadImage(env,user,workspace,id,index,req) {
  assert(Number.isInteger(index)&&index>=0&&index<16,'图片序号无效。');
- let task=await visibleTask(env,user,id);assert(task.mode!=='video','这条创作结果是视频。',404);assert(!resultDeleted(task,index),'这张图片已删除。',404);let stored=await storedImage(env,user,task,index);if(stored)return stored;
+ let task=await visibleTask(env,user,id,workspace);assert(task.mode!=='video','这条创作结果是视频。',404);assert(!resultDeleted(task,index),'这张图片已删除。',404);let stored=await storedImage(env,user,task,index);if(stored)return stored;
  const result=await taskResult(env,user,id,req);assert(result.task.status==='succeeded','图片还没有生成完成或未保存的结果已过期。',409);
  task=await visibleTask(env,user,id);assert(!resultDeleted(task,index),'这张图片已删除。',404);stored=await storedImage(env,user,task,index);if(stored)return stored;
  const item=result.result?.data?.[index];assert(item&&(item.b64_json||item.url),'这张图片尚未保存，供应商结果也可能已过期。',404);
@@ -1128,9 +1141,10 @@ export const WORKSPACE_ORIGINS = Object.freeze({
  chat:'https://chat.imagemeow.top',
  canvas:'https://canvas.imagemeow.top'
 });
+const workspaceForOrigin=origin=>Object.keys(WORKSPACE_ORIGINS).find(mode=>WORKSPACE_ORIGINS[mode]===origin);
 
 function workspacePage(url,assets) {
- const modeByOrigin=Object.keys(WORKSPACE_ORIGINS).find(mode=>WORKSPACE_ORIGINS[mode]===url.origin);
+ const modeByOrigin=workspaceForOrigin(url.origin);
  const paths={'/workspaces':'home','/workspaces.html':'home','/chat':'chat','/canvas':'canvas'};
  const pathMode=Object.hasOwn(paths,url.pathname)?paths[url.pathname]:null;
  const mode=pathMode||(['/', '/index.html'].includes(url.pathname)?modeByOrigin||'canvas':null);
@@ -1157,7 +1171,9 @@ function workspacePage(url,assets) {
 
 export function createHandler(assets) {
   return {async fetch(req,env,ctx) {
-    const url=new URL(req.url),path=url.pathname;
+    const url=new URL(req.url);
+    const chatPath=url.pathname.match(/^\/api\/workspaces\/chat(\/(?:conversations|tasks)(?:\/.*)?)$/);
+    const path=chatPath?'/api'+chatPath[1]:url.pathname;
     try {
       // Freeze product routes before database access; only public icon files may still load.
       if(path==='/api/migration-status'&&req.method==='GET')return json({mode:env.MIGRATION_MODE==='frozen'?'frozen':'normal',migrationId:env.MIGRATION_ID||null});
@@ -1174,6 +1190,10 @@ export function createHandler(assets) {
         if(!asset)return new Response('页面不存在',{status:404});
         return new Response(req.method==='HEAD'?null:asset.content,{headers:{'Content-Type':asset.type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://chatgpt.com https://*.chatgpt.com"}});
       }
+      const hostMode=workspaceForOrigin(url.origin);
+      // Previews can serve both workspaces on one host. Production routes stay pinned to their host.
+      if(chatPath)assert(!hostMode||hostMode==='chat','没有找到这个功能。',404);
+      const workspace=chatPath||hostMode==='chat'?'chat':'canvas';
       assert(env.DB,'网站数据库尚未就绪，请联系站长完成部署。',503);
       if(!['GET','HEAD'].includes(req.method)) {assert(req.headers.get('origin')===url.origin,'页面已过期，请从本站重新打开后操作。',403);}
       const ip=req.headers.get('cf-connecting-ip')||'unknown';
@@ -1255,36 +1275,48 @@ export function createHandler(assets) {
         if(req.method==='DELETE'){await run(env.DB,'DELETE FROM api_profiles WHERE id=? AND user_id=?',profile.id,user.id);if(user.selected_api_id===profile.id)await run(env.DB,'UPDATE users SET selected_api_id=NULL WHERE id=?',user.id);return json({ok:true});}
         await run(env.DB,'UPDATE users SET selected_api_id=? WHERE id=?',profile.id,user.id);return json({ok:true});
       }
-      if(path==='/api/node-assist'&&req.method==='POST')return await nodeAssist(req,env,user);
-      if(path==='/api/canvas-library')return await canvasLibrary(req,env,user);
+      if(workspace==='canvas'&&path==='/api/node-assist'&&req.method==='POST')return await nodeAssist(req,env,user);
+      if(workspace==='canvas'&&path==='/api/canvas-library')return await canvasLibrary(req,env,user);
       const board=path.match(/^\/api\/canvas\/([a-f0-9-]{36})(?:\/([a-f0-9-]{36}))?$/);
-      if(board)return await handleCanvas(req,env,user,board[1],board[2]);
+      if(workspace==='canvas'&&board)return await handleCanvas(req,env,user,board[1],board[2]);
       if(path==='/api/conversations'&&req.method==='POST')return await withStorageLock(env,user,async check=>{
-        const input=await bodyJSON(req);assert(typeof input.title==='string'&&input.title.trim()&&input.title.length<=60,'会话名称请填写 1 至 60 个字符。');assert(input.pinned==null||typeof input.pinned==='boolean','置顶设置格式不正确。');const settings=cleanSettings(input.settings);await checkConversationTarget(env,user,input.id);const previous=await one(env.DB,'SELECT title,settings FROM conversations WHERE id=? AND user_id=?',input.id,user.id);const growth=previous?Math.max(0,textBytes(input.title.trim())-textBytes(previous.title)):512+textBytes(input.title.trim())+textBytes(settings);await enforceStorage(env,user,input.id,growth,check);await ensureConversation(env.DB,user,input.id,input.title,settings);await run(env.DB,'UPDATE conversations SET title=?,pinned=?,updated_at=? WHERE id=? AND user_id=?',input.title.trim(),input.pinned?1:0,now(),input.id,user.id);return json({ok:true},201);
+        const input=await bodyJSON(req);assert(typeof input.title==='string'&&input.title.trim()&&input.title.length<=60,'会话名称请填写 1 至 60 个字符。');assert(input.pinned==null||typeof input.pinned==='boolean','置顶设置格式不正确。');
+        const settings=cleanSettings(input.settings),{conversation:previous}=await checkConversationTarget(env,user,workspace,input.id);
+        const growth=previous?Math.max(0,textBytes(input.title.trim())-textBytes(previous.title)):512+textBytes(input.title.trim())+textBytes(settings);
+        await enforceStorage(env,user,input.id,growth,check);
+        await ensureConversation(env,user,workspace,input.id,input.title,settings);
+        await run(env.DB,'UPDATE conversations SET title=?,pinned=?,updated_at=? WHERE id=? AND user_id=?',input.title.trim(),input.pinned?1:0,now(),input.id,user.id);
+        return json({ok:true},201);
       });
       if(path==='/api/conversations' && req.method==='GET') {
-        const list=await env.DB.prepare("SELECT * FROM conversations WHERE user_id=? AND deleted_at IS NULL AND json_extract(canvas_layout,'$.library') IS NULL ORDER BY pinned DESC,updated_at DESC").bind(user.id).all();
-        const retry=await one(env.DB,'SELECT c.id FROM conversations c WHERE c.user_id=? AND c.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM tasks t WHERE t.conversation_id=c.id) LIMIT 1',user.id);if(retry)await withStorageLock(env,user,async check=>{await cleanDeletedConversation(env,user,retry.id,check);});
+        const list=await env.DB.prepare("SELECT * FROM conversations WHERE user_id=? AND workspace=? AND deleted_at IS NULL AND json_extract(canvas_layout,'$.library') IS NULL ORDER BY pinned DESC,updated_at DESC").bind(user.id,workspace).all();
+        const retry=await one(env.DB,'SELECT c.id FROM conversations c WHERE c.user_id=? AND c.workspace=? AND c.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM tasks t WHERE t.conversation_id=c.id) LIMIT 1',user.id,workspace);if(retry)await withStorageLock(env,user,async check=>{await cleanDeletedConversation(env,user,retry.id,check);});
         return json({conversations:list.results.map(publicConversation)});
       }
       const conversationMatch=path.match(/^\/api\/conversations\/([a-f0-9-]{36})$/);
       if(conversationMatch&&['PATCH','DELETE'].includes(req.method))return await withStorageLock(env,user,async check=>{
-        const id=conversationMatch[1];const own=await one(env.DB,'SELECT * FROM conversations WHERE id=? AND user_id=?',id,user.id);const legacy=await one(env.DB,'SELECT * FROM tasks WHERE id=? AND user_id=? AND conversation_id IS NULL',id,user.id);assert(own||legacy,'找不到这个生图会话。',404);
-        if(req.method==='DELETE'){if(!own)await ensureConversation(env.DB,user,id,legacy.prompt);await run(env.DB,'UPDATE conversations SET deleted_at=?,pinned=0 WHERE id=? AND user_id=?',now(),id,user.id);const cleaned=await cleanDeletedConversation(env,user,id,check);return json({ok:true,cleanupPending:!cleaned});}
+        const id=conversationMatch[1];
+        const own=await one(env.DB,'SELECT * FROM conversations WHERE id=? AND user_id=? AND workspace=?',id,user.id,workspace);
+        const legacy=!own&&workspace==='canvas'?await one(env.DB,'SELECT prompt FROM tasks WHERE id=? AND user_id=? AND conversation_id IS NULL',id,user.id):null;
+        assert(own||legacy,'找不到这个生图会话。',404);
+        if(req.method==='DELETE'){if(!own)await ensureConversation(env,user,workspace,id,legacy.prompt);await run(env.DB,'UPDATE conversations SET deleted_at=?,pinned=0 WHERE id=? AND user_id=?',now(),id,user.id);const cleaned=await cleanDeletedConversation(env,user,id,check);return json({ok:true,cleanupPending:!cleaned});}
         assert(!own?.deleted_at,'这段会话已删除。',404);const input=await bodyJSON(req);assert(input.title!==undefined||input.pinned!==undefined,'请选择要更新的会话设置。');
         if(input.title!==undefined)assert(typeof input.title==='string'&&input.title.trim()&&input.title.length<=60,'会话名称请填写 1 至 60 个字符。');if(input.pinned!==undefined)assert(typeof input.pinned==='boolean','置顶设置格式不正确。');
-        const growth=input.title===undefined?0:Math.max(0,textBytes(input.title.trim())-textBytes(own?.title));await enforceStorage(env,user,id,own?growth:512+textBytes((input.title||legacy?.prompt||'').slice(0,60)),check);await ensureConversation(env.DB,user,id,input.title||legacy?.prompt||own.title);if(input.title!==undefined)await run(env.DB,'UPDATE conversations SET title=?,updated_at=? WHERE id=? AND user_id=?',input.title.trim(),now(),id,user.id);if(input.pinned!==undefined)await run(env.DB,'UPDATE conversations SET pinned=? WHERE id=? AND user_id=?',input.pinned?1:0,id,user.id);return json({ok:true});
+        const growth=input.title===undefined?0:Math.max(0,textBytes(input.title.trim())-textBytes(own?.title));await enforceStorage(env,user,id,own?growth:512+textBytes((input.title||legacy?.prompt||'').slice(0,60)),check);await ensureConversation(env,user,workspace,id,input.title||legacy?.prompt||own.title);if(input.title!==undefined)await run(env.DB,'UPDATE conversations SET title=?,updated_at=? WHERE id=? AND user_id=?',input.title.trim(),now(),id,user.id);if(input.pinned!==undefined)await run(env.DB,'UPDATE conversations SET pinned=? WHERE id=? AND user_id=?',input.pinned?1:0,id,user.id);return json({ok:true});
       });
-      if(path==='/api/tasks' && req.method==='GET'){const records=await env.DB.prepare('SELECT t.* FROM tasks t LEFT JOIN conversations c ON c.id=COALESCE(t.conversation_id,t.id) WHERE t.user_id=? AND c.deleted_at IS NULL ORDER BY t.created_at DESC,t.rowid DESC LIMIT 500').bind(user.id).all();return json({tasks:records.results.map(publicTask)});}
-      if(path==='/api/tasks' && req.method==='POST')return await createTask(req,env,user);
-      if(path==='/api/tasks/videos' && req.method==='POST')return await createTask(req,env,user,true);
+      if(path==='/api/tasks' && req.method==='GET'){
+        const records=await env.DB.prepare(`SELECT t.* FROM tasks t ${taskConversationJoin} WHERE t.user_id=? AND c.deleted_at IS NULL AND ${taskWorkspace}=? ORDER BY t.created_at DESC,t.rowid DESC LIMIT 500`).bind(user.id,workspace).all();
+        return json({tasks:records.results.map(publicTask)});
+      }
+      if(path==='/api/tasks' && req.method==='POST')return await createTask(req,env,user,workspace);
+      if(path==='/api/tasks/videos' && req.method==='POST')return await createTask(req,env,user,workspace,true);
       const videoMatch=path.match(/^\/api\/tasks\/([a-f0-9-]{36})\/video$/);
-      if(videoMatch&&req.method==='GET'){await rate(env.DB,`video-content:${user.id}`,180,60);return await downloadVideo(env,user,videoMatch[1],req);}
+      if(videoMatch&&req.method==='GET'){await rate(env.DB,`video-content:${user.id}`,180,60);return await downloadVideo(env,user,workspace,videoMatch[1],req);}
 
       const referenceMatch=path.match(/^\/api\/tasks\/([a-f0-9-]{36})\/references\/(\d+)$/);
-      if(referenceMatch&&req.method==='GET') {await rate(env.DB,`reference:${user.id}`,120,60);return await downloadReference(env,user,referenceMatch[1],Number(referenceMatch[2]));}
+      if(referenceMatch&&req.method==='GET') {await rate(env.DB,`reference:${user.id}`,120,60);return await downloadReference(env,user,workspace,referenceMatch[1],Number(referenceMatch[2]));}
       const match=path.match(/^\/api\/tasks\/([a-f0-9-]{36})(?:\/images\/(\d+))?$/);
-      if(match && req.method==='GET') {await rate(env.DB,`query:${user.id}`,180,60);if(match[2]!=null)return await downloadImage(env,user,match[1],Number(match[2]),req);return json(await taskResult(env,user,match[1],req));}
+      if(match && req.method==='GET') {await rate(env.DB,`query:${user.id}`,180,60);if(match[2]!=null)return await downloadImage(env,user,workspace,match[1],Number(match[2]),req);return json(await taskResult(env,user,match[1],req,workspace));}
       throw new AppError('没有找到这个功能。',404);
     } catch(e){return json({error:e instanceof AppError?e.message:'服务暂时遇到问题，请稍后重试。',...(e instanceof AppError&&e.details?{errorInfo:e.details}:{})},e instanceof AppError?e.status:500);}
   }};
