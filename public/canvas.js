@@ -68,6 +68,7 @@ export function mountCanvas(app){
  function applyView(){
   const {x,y,zoom}=current.view;
   world.style.transform=`translate(${x}px,${y}px) scale(${zoom})`;
+  studio.style.setProperty('--graph-zoom',zoom);
   const grid=24*zoom*(zoom<.45?4:1);
   surface.style.backgroundSize=`${grid}px ${grid}px`;surface.style.backgroundPosition=`${x}px ${y}px`;
   $('[data-board=reset]').textContent=Math.round(zoom*100)+'%';graph.overlay();

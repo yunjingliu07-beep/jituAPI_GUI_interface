@@ -239,15 +239,19 @@ export function mountGraph(h){
    if(focus)trigger.focus({preventScroll:true});
   }
   function positionMenu(){
-   if(!popup||menu.hidden)return;
+   if(!popup||menu.hidden||panel.hidden)return;
+   const zoom=b().view.zoom;
    const bounds=studio.getBoundingClientRect(),r=panel.getBoundingClientRect();
    const anchor=popup.trigger.getBoundingClientRect(),above=popup.asset?r.top:anchor.top;
-   const maxAbove=above-bounds.top-12,maxBelow=bounds.bottom-anchor.bottom-12;
+   const maxAbove=(above-bounds.top-12)/zoom,maxBelow=(bounds.bottom-anchor.bottom-12)/zoom;
    const opensUp=maxAbove>=Math.min(144,menu.scrollHeight)||maxAbove>=maxBelow;
    menu.style.maxHeight=Math.max(42,opensUp?maxAbove:maxBelow)+'px';
-   const left=Math.max(bounds.left+8,Math.min(anchor.left,bounds.right-menu.offsetWidth-8));
-   menu.style.left=left-r.left-1+'px';
-   menu.style.top=(opensUp?above-menu.offsetHeight-6:anchor.bottom+6)-r.top-1+'px';
+   menu.style.setProperty('--graph-menu-max-width',`${Math.min(310,(bounds.width-16)/zoom)}px`);
+   const size=menu.getBoundingClientRect();
+   const left=Math.max(bounds.left+8,Math.min(anchor.left,bounds.right-size.width-8));
+   const top=opensUp?above-size.height-6*zoom:anchor.bottom+6*zoom;
+   menu.style.left=(left-r.left)/zoom-panel.clientLeft+'px';
+   menu.style.top=(top-r.top)/zoom-panel.clientTop+'px';
   }
   function showMenu(trigger,label,entries,{asset=false,focus=true}={}){
    dismiss();popup={trigger,asset};trigger.setAttribute('aria-expanded','true');
@@ -405,40 +409,46 @@ export function mountGraph(h){
   let offset,drag,studioWidth,studioHeight,panelHeight,nodeHeight;
   const clamp=(value,max)=>Math.min(Math.max(8,value),Math.max(8,max-8));
   function anchor(){
-   const r=b()?.nodes.get(key)?.getBoundingClientRect(),bounds=studio.getBoundingClientRect();
-   return r&&{x:r.left-bounds.left,y:r.top-bounds.top,right:r.right-bounds.left,bottom:r.bottom-bounds.top};
+   const node=b()?.nodes.get(key);if(!node)return null;
+   const r=node.getBoundingClientRect(),bounds=studio.getBoundingClientRect();
+   return {x:r.left-bounds.left,y:r.top-bounds.top,right:r.right-bounds.left,bottom:r.bottom-bounds.top,height:node.offsetHeight};
+  }
+  function setOffset(x,y,point,editor){
+   const zoom=b().view.zoom;
+   offset={x:(clamp(x,studio.clientWidth-editor.width)-point.x)/zoom,y:(clamp(y,studio.clientHeight-editor.height)-point.y)/zoom};
   }
   function place(){
    if(panel.hidden)return;
    const point=anchor();
    if(!point||box(key)?.hidden){close();return;}
+   const zoom=b().view.zoom,gap=14*zoom,editor=panel.getBoundingClientRect();
+   const width=studio.clientWidth,height=studio.clientHeight;
+   const viewportChanged=studioWidth!==width||studioHeight!==height;
+   studioWidth=width;studioHeight=height;
    if(docked&&!offset){
-    const width=studio.clientWidth,height=studio.clientHeight,editorHeight=panel.offsetHeight;
-    const anchorHeight=point.bottom-point.y;
-    let top=point.bottom+14;
-    if(studioWidth!==width||studioHeight!==height||panelHeight!==editorHeight||nodeHeight!==anchorHeight){
-     studioWidth=width;studioHeight=height;panelHeight=editorHeight;nodeHeight=anchorHeight;
-     const visibleTop=clamp(top,height-editorHeight);
+    const unscaledHeight=panel.offsetHeight;
+    let top=point.bottom+gap;
+    if(viewportChanged||panelHeight!==unscaledHeight||nodeHeight!==point.height){
+     panelHeight=unscaledHeight;nodeHeight=point.height;
+     const visibleTop=clamp(top,height-editor.height);
      if(visibleTop!==top){b().view.y+=visibleTop-top;h.applyView();top=visibleTop;}
     }
-    panel.style.left=clamp((point.x+point.right-panel.offsetWidth)/2,width-panel.offsetWidth)+'px';
+    panel.style.left=clamp((point.x+point.right-editor.width)/2,width-editor.width)+'px';
     panel.style.top=top+'px';
     positionMenu();
     return;
    }
    if(!offset){
-    const below=point.bottom+14,above=point.y-panel.offsetHeight-14;
-    const right=point.right+14;
-    const canPlaceBeside=below+panel.offsetHeight>studio.clientHeight-8&&above<8&&right+panel.offsetWidth<=studio.clientWidth-8;
-    const y=below+panel.offsetHeight<=studio.clientHeight-8?below:above>=8?above:point.y+44;
-    offset={x:clamp(canPlaceBeside?right:point.x,studio.clientWidth-panel.offsetWidth)-point.x,y:clamp(canPlaceBeside?point.y:y,studio.clientHeight-panel.offsetHeight)-point.y};
+    const below=point.bottom+gap,above=point.y-editor.height-gap,right=point.right+gap;
+    const fitsBelow=below+editor.height<=height-8;
+    const canPlaceBeside=!fitsBelow&&above<8&&right+editor.width<=width-8;
+    const y=fitsBelow?below:above>=8?above:point.y+44*zoom;
+    setOffset(canPlaceBeside?right:point.x,canPlaceBeside?point.y:y,point,editor);
+   }else if(viewportChanged){
+    setOffset(point.x+offset.x*zoom,point.y+offset.y*zoom,point,editor);
    }
-   if(studioWidth!==studio.clientWidth||studioHeight!==studio.clientHeight){
-    studioWidth=studio.clientWidth;studioHeight=studio.clientHeight;
-    offset={x:clamp(point.x+offset.x,studioWidth-panel.offsetWidth)-point.x,y:clamp(point.y+offset.y,studioHeight-panel.offsetHeight)-point.y};
-   }
-   panel.style.left=point.x+offset.x+'px';
-   panel.style.top=point.y+offset.y+'px';
+   panel.style.left=point.x+offset.x*zoom+'px';
+   panel.style.top=point.y+offset.y*zoom+'px';
    positionMenu();
   }
   head.onpointerdown=e=>{
@@ -449,7 +459,7 @@ export function mountGraph(h){
   head.onpointermove=e=>{
    if(drag?.id!==e.pointerId)return;
    const point=anchor();if(!point)return;
-   offset={x:clamp(e.clientX-drag.x,studio.clientWidth-panel.offsetWidth)-point.x,y:clamp(e.clientY-drag.y,studio.clientHeight-panel.offsetHeight)-point.y};
+   setOffset(e.clientX-drag.x,e.clientY-drag.y,point,panel.getBoundingClientRect());
    place();
   };
   head.onlostpointercapture=()=>{drag=null;};

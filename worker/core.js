@@ -526,6 +526,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.07.8',date:'2026-12-07',title:'生成编辑器随画布缩放',
+ changes:['滚轮缩放画布时，生成编辑器的外框、文字和控件与节点按相同倍率缩放。']
+},{
  version:'2026.12.07.7',date:'2026-12-07',title:'更大的素材节点与更简洁的首页',
  changes:['放大画布上的默认图片和视频节点，100% 缩放时与原尺寸的生成编辑器等宽。','首页缩小对话生图和无限画布的入口卡片，移除工作区标题和底部说明。']
 },{
