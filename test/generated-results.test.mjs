@@ -182,3 +182,18 @@ test('canvas deletion removes only selected result files, prevents stale restora
   assert.equal(staleSubmit.status,404);
  }finally{globalThis.fetch=native;a.db.raw.close();}
 });
+
+test('deleting a canvas node cancels an attached request that has not reached the server yet',async()=>{
+ const a=await setup();
+ try{
+  const id=crypto.randomUUID();
+  assert.equal((await a.req('/api/conversations',{body:{id,title:'Pending canvas request'}})).status,201);
+  const keyOnCanvas='node:'+crypto.randomUUID(),request=crypto.randomUUID(),board='/api/canvas/'+id;
+  const node={x:0,y:0,w:310,kind:'image',title:'图片',prompt:input.prompt,inputs:[],request};
+  assert.equal((await a.req(board,{method:'PATCH',body:{[keyOnCanvas]:node}})).status,200);
+  const deleted=await (await a.req(board,{method:'DELETE',body:{keys:[keyOnCanvas]}})).json();
+  assert.equal(deleted.layout['node:'+request].deleted,true);
+  const late=await a.req('/api/tasks',{body:{...input,conversationId:id},headers:{'x-jitu-key':key,'idempotency-key':request}});
+  assert.equal(late.status,404);
+ }finally{a.db.raw.close();}
+});

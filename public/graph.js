@@ -13,6 +13,7 @@ const el=(tag,cls,text)=>{const item=document.createElement(tag);if(cls)item.cla
 const button=(text,action)=>{const item=el('button','',text);item.type='button';item.onclick=action;return item;};
 const isNode=key=>key.startsWith('node:');
 const valueOf=t=>'task:'+(t.idempotencyKey||t.id);
+const usesMediaPreview=(key,node)=>isNode(key)&&['image','video'].includes(node?.kind)&&!node.media&&!node.generatedFrom&&key!=='node:'+node.request;
 const validMedia=m=>m&&/^\/api\/(?:canvas\/[\da-f-]{36}\/[\da-f-]{36}|tasks\/[\da-f-]{36}\/(?:images\/\d+|references\/\d+|video))$/.test(m.url);
 const taskMedia=(t,index=0)=>t?.status==='succeeded'&&!t.deletedImages?.includes(index)?{url:'/api/tasks/'+t.id+(t.mode==='video'?'/video':'/images/'+index),type:t.mode==='video'?'video/mp4':t.savedImages?.find(file=>file.index===index)?.type||'image/png',name:t.prompt.slice(0,50)}:null;
 function normalizeMedia(input){if(!validMedia(input))throw Error('此素材暂时无法读取。');return input;}
@@ -65,13 +66,14 @@ export function mountGraph(h){
   return {...item,preview:app.imageResult(t,index)?.url};
  }
  function inputMedia(key){
-  const item=media(key);
-  if(item||!['image','video'].includes(record(key)?.kind))return item;
+  const node=record(key),item=media(key);
+  if(!['image','video'].includes(node?.kind)||item&&!usesMediaPreview(key,node))return item;
   const latest=Object.entries(b().layout)
    .filter(([,node])=>node.generatedFrom===key&&!node.hidden)
    .map(([resultKey,node])=>({resultKey,task:task(node.request)}))
    .filter(result=>result.task?.status==='succeeded').reverse().sort((a,b)=>b.task.createdAt-a.task.createdAt)[0];
-  return latest&&media(latest.resultKey);
+  if(latest&&(!item||latest.task.createdAt>=task(node.request)?.createdAt))return media(latest.resultKey);
+  return item;
  }
  function selectionGroup(keys){
   const groups=new Set(keys.filter(k=>box(k)?.kind==='group'));
@@ -115,7 +117,7 @@ export function mountGraph(h){
    .map(([key,node])=>({...box(key),h:node.offsetHeight}))
    .filter(other=>other.x-24<p.x+nodeWidth&&other.x+other.w+24>p.x).sort((a,b)=>a.y-b.y);
   for(const other of obstacles){
-   if(p.y+184+24>other.y&&p.y<other.y+other.h+24)p.y=other.y+other.h+24;
+   if(p.y+nodeWidth*9/16+36+24>other.y&&p.y<other.y+other.h+24)p.y=other.y+other.h+24;
   }
   const r=port.getBoundingClientRect();
   port.focus({preventScroll:true});
@@ -381,7 +383,8 @@ export function mountGraph(h){
   prompt.focus({preventScroll:true});
  }
  function positionEditor(key,panel,head,dismiss,positionMenu){
-  let offset,drag,studioWidth,studioHeight;
+  const docked=usesMediaPreview(key,record(key));
+  let offset,drag,studioWidth,studioHeight,panelHeight,nodeHeight;
   const clamp=(value,max)=>Math.min(Math.max(8,value),Math.max(8,max-8));
   function anchor(){
    const r=b()?.nodes.get(key)?.getBoundingClientRect(),bounds=studio.getBoundingClientRect();
@@ -391,6 +394,20 @@ export function mountGraph(h){
    if(panel.hidden)return;
    const point=anchor();
    if(!point||box(key)?.hidden){close();return;}
+   if(docked&&!offset){
+    const width=studio.clientWidth,height=studio.clientHeight,editorHeight=panel.offsetHeight;
+    const anchorHeight=point.bottom-point.y;
+    let top=point.bottom+14;
+    if(studioWidth!==width||studioHeight!==height||panelHeight!==editorHeight||nodeHeight!==anchorHeight){
+     studioWidth=width;studioHeight=height;panelHeight=editorHeight;nodeHeight=anchorHeight;
+     const visibleTop=clamp(top,height-editorHeight);
+     if(visibleTop!==top){b().view.y+=visibleTop-top;h.applyView();top=visibleTop;}
+    }
+    panel.style.left=clamp((point.x+point.right-panel.offsetWidth)/2,width-panel.offsetWidth)+'px';
+    panel.style.top=top+'px';
+    positionMenu();
+    return;
+   }
    if(!offset){
     const below=point.bottom+14,above=point.y-panel.offsetHeight-14;
     const right=point.right+14;
@@ -418,6 +435,11 @@ export function mountGraph(h){
    place();
   };
   head.onlostpointercapture=()=>{drag=null;};
+  if(docked){
+   const resize=new ResizeObserver(place);
+   resize.observe(panel);
+   editorEvents.signal.addEventListener('abort',()=>resize.disconnect(),{once:true});
+  }
   place();
   return place;
  }
@@ -467,6 +489,12 @@ export function mountGraph(h){
   }
   return point;
  }
+ function setInlineRequest(board,key,request,previous){
+  const node=board.layout[key];
+  if(!node||node.deleted||node.request!==previous)return;
+  node.request=request;
+  h.save(board,{[key]:node});
+ }
  async function generate(key,produced){
   const board=b(),node=ensure(key),n=structuredClone(node),settings={...app.defaults(),...n.settings};
   const resolve=src=>taskMedia(produced?.get(src))||inputMedia(src);
@@ -491,24 +519,31 @@ export function mountGraph(h){
   if(files.some(f=>f.size>(n.kind==='video'?5_000_000:20*1024*1024)))throw Error('参考图文件超过当前模型的大小限制。');
   const mask=maskFiles.get(key);
   if(mask&&!files.length)throw Error('局部编辑需要先连接一张参考图。');
-  const id=crypto.randomUUID(),resultKey='node:'+id;
+  const id=crypto.randomUUID(),inline=usesMediaPreview(key,n)&&!n.request;
+  const resultKey=inline?key:'node:'+id;
   const inputs=refs.flatMap(src=>{
    const upstream=produced?.get(src);
    return upstream&&box('node:'+upstream.idempotencyKey)?['node:'+upstream.idempotencyKey]:[src];
   });
   if(ownImage&&!inputs.includes(key))inputs.unshift(key);
-  const result={...nextTo(key,nodeWidth),w:nodeWidth,kind:n.kind,title:labels[n.kind]+'作品',prompt:n.prompt,inputs,mentions:n.mentions,settings,request:id,generatedFrom:key};
-  board.layout[resultKey]=result;h.save(board,{[resultKey]:result});
+  if(inline)setInlineRequest(board,key,id,n.request);
+  else{
+   const result={...nextTo(key,nodeWidth),w:nodeWidth,kind:n.kind,title:labels[n.kind]+'作品',prompt:n.prompt,inputs,mentions:n.mentions,settings,request:id,generatedFrom:key};
+   board.layout[resultKey]=result;h.save(board,{[resultKey]:result});
+  }
   try{
    await h.flush(board);
    if(!h.live(board))throw Error('画布已关闭。');
+   if(board.layout[resultKey]?.deleted)throw Error('生成节点已删除。');
    const job=await app.submitGraphNode({id,thread:board.thread,kind:n.kind,prompt,settings,files,mask});
    if(!job)throw Error('提交失败');
    return job;
   }finally{
    if(h.live(board)){
-    if(!task(id)){result.hidden=true;h.save(board,{[resultKey]:result});}
-    else if(board===b()){
+    if(!task(id)){
+     if(inline)setInlineRequest(board,key,n.request,id);
+     else if(!board.layout[resultKey].deleted){board.layout[resultKey].hidden=true;h.save(board,{[resultKey]:board.layout[resultKey]});}
+    }else if(!inline&&board===b()){
      const keys=[resultKey,...[...variants.keys()].filter(key=>variants.get(key).task.idempotencyKey===id)];
      const before=Object.fromEntries(keys.map(key=>[key,{...box(key),hidden:true}]));
      h.edit(before);
@@ -552,6 +587,14 @@ export function mountGraph(h){
  function renderNode(key,n,t,variantIndex=0){
   const frame=h.node(key,n.title,n);frame.dataset.graphKind=n.kind;const body=el('div','graph-body');frame.append(body);
   if(n.kind==='group'){body.append(button('整组执行',act(()=>runGroup(key))),button('保存工作流',act(()=>storeLibrary('workflow',[key]))));return;}
+  const inline=usesMediaPreview(key,n);
+  const preview=inline?el('div','graph-media-preview'):body;
+  if(inline){
+   frame.classList.add('graph-media-node');
+   const glyph=el('span','graph-media-icon');glyph.innerHTML=app.icon(n.kind);
+   frame.querySelector('header').prepend(glyph);
+   body.append(preview);
+  }
   const m=taskMedia(t,variantIndex)||n.media;
   if(m&&validMedia(m)){
    const type=m.type.split('/')[0],v=el(type==='image'?'img':type);
@@ -560,20 +603,31 @@ export function mountGraph(h){
     v.alt=n.title;v.loading='lazy';
     const result=t?.status==='succeeded'?app.imageResult(t,variantIndex):null;
     if(!t||result?.url){
-     v.src=result?.url||m.url;v.ondblclick=()=>app.previewImage(v.src,n.title);body.append(v);
+     v.src=result?.url||m.url;v.ondblclick=()=>app.previewImage(v.src,n.title);preview.append(v);
     }else{
-     const notice=el('p','graph-state',result?.error||'正在读取图片…');body.append(notice);
-     if(result?.error)body.append(button('重新加载',()=>app.imageResult(t,variantIndex,true)));
+     const notice=el('p','graph-state',result?.error||'正在读取图片…');preview.append(notice);
+     if(result?.error)preview.append(button('重新加载',()=>app.imageResult(t,variantIndex,true)));
     }
    }else{
-    v.src=m.url;v.controls=true;v.preload='metadata';v.playsInline=true;body.append(v);
-    if(t?.status==='succeeded')v.onclick=e=>activate(key,e);
+    v.src=m.url;v.controls=true;v.preload='metadata';v.playsInline=true;preview.append(v);
+    if(t?.status==='succeeded'&&!inline)v.onclick=e=>activate(key,e);
     v.onerror=()=>{if(!body.querySelector('.graph-media-retry')){const retry=button('重新加载视频',()=>{retry.remove();v.load();});retry.className='graph-media-retry';body.append(retry);}};
    }
+  }else if(inline){
+   const glyph=el('span','graph-media-symbol');glyph.innerHTML=app.icon(n.kind);
+   const state=!t?'等待生成':['submitting','queued','running'].includes(t.status)?'正在生成':'暂无';
+   preview.append(glyph,el('p','graph-media-label',state+labels[n.kind]));
   }
   if(t&&!variantIndex&&(t.status!=='succeeded'||t.mode!=='video')){
-   const article=el('article','graph-task');article.id='turn-'+t.id;body.append(article);app.renderTurn(t,article,{canvas:true});
+   const article=el('article','graph-task');article.id='turn-'+t.id;
+   if(inline){
+    const details=el('details','graph-media-details');
+    details.append(el('summary','',t.status==='succeeded'?'生成详情':'生成状态'),article);
+    body.append(details);
+   }else body.append(article);
+   app.renderTurn(t,article,{canvas:true});
   }
+  if(inline)return;
   if((!m&&!t)||['text','script'].includes(n.kind))body.append(el('p','graph-prompt',n.prompt||({text:'输入文字或生成文本',image:'连接参考素材或输入提示词',video:'连接图片，描述画面动态',script:'编辑剧本与分镜',audio:'上传声音或生成音轨'})[n.kind]));
   body.append(button(n.kind==='text'?'编辑文本':n.kind==='script'?'编辑分镜':n.kind==='audio'?'音频工具':'打开生成器',()=>inspect(key)));
  }
@@ -619,7 +673,7 @@ export function mountGraph(h){
     const port=button('',e=>{if(e.detail===0)addFromPort(port);});port.innerHTML=app.icon('plus');
     port.className='graph-port out';port.title='单击新建并连接节点，或长按拖拽连线';
     port.setAttribute('aria-label','从'+info.title+'新建并连接节点');port.setAttribute('aria-haspopup','menu');
-    n.append(input,port);nodeResize.observe(n);
+    (n.querySelector('.graph-media-preview')||n).append(input,port);nodeResize.observe(n);
    }
    if(info.group&&box(info.group)&&!box(info.group).hidden)head.prepend(el('small','graph-tag',box(info.group).title));
   }
@@ -635,7 +689,10 @@ export function mountGraph(h){
   }
   function anchor(key,out){
    const n=box(key),node=b().nodes.get(key);
-   return node&&!node.hidden&&n?{x:n.x+(out?n.w:0),y:n.y+node.offsetHeight/2}:null;
+   if(!node||node.hidden||!n)return null;
+   const preview=node.querySelector('.graph-media-preview');
+   const middle=preview?preview.offsetTop+preview.offsetHeight/2:node.offsetHeight/2;
+   return {x:n.x+(out?n.w:0),y:n.y+middle};
   }
   for(const [k,n] of b().nodes){if(n.hidden)continue;const end=anchor(k,false);const info=record(k);for(const src of new Set([...(info?.inputs||[]),info?.generatedFrom])){const start=src&&anchor(src,true);if(start)line(start,end,b().selected.has(k)||b().selected.has(src));}}
   if(wire?.dragged){const start=anchor(wire.key,true);if(start)line(start,wire.p,true);}
@@ -827,7 +884,7 @@ export function mountGraph(h){
  }
  function activate(key,event){
   const item=media(key);
-  if(picking||!item||!/^\/api\/tasks\/[a-f0-9-]{36}\/(?:images\/\d+|video)$/.test(item.url)){inspect(key);return;}
+  if(picking||usesMediaPreview(key,record(key))||!item||!/^\/api\/tasks\/[a-f0-9-]{36}\/(?:images\/\d+|video)$/.test(item.url)){inspect(key);return;}
   close();
   const bounds=b().nodes.get(key).getBoundingClientRect();
   context(key,event?.clientX??bounds.left+24,event?.clientY??bounds.top+36);

@@ -194,7 +194,11 @@ export function mountCanvas(app){
  }
  function history(from,to){
   const b=current,step=b[from].pop();if(!step)return;b[to].push(step);
-  const values=from==='undo'?step.before:step.after;Object.assign(b.layout,structuredClone(values));for(const k of Object.keys(values))paint(k);
+  const values=structuredClone(from==='undo'?step.before:step.after);
+  for(const [key,value] of Object.entries(values)){
+   if(value.kind&&b.layout[key]?.kind)value.request=b.layout[key].request;
+   b.layout[key]=value;paint(key);
+  }
   save(b,values);chrome();
  }
  async function upload(b,a){
@@ -302,7 +306,10 @@ export function mountCanvas(app){
   g.moved=true;
   if(g.kind==='pan'){current.view={...g.view,x:g.view.x+dx,y:g.view.y+dy};applyView();}
   if(g.kind==='box'){const rect=$('#selection-box');rect.hidden=false;Object.assign(rect.style,{left:Math.min(g.p.x,p.x)+'px',top:Math.min(g.p.y,p.y)+'px',width:Math.abs(dx)+'px',height:Math.abs(dy)+'px'});}
-  if(g.before)for(const [key,r] of Object.entries(g.before)){current.layout[key]=g.kind==='resize'?{...r,w:clamp(r.w+dx/g.view.zoom,80,2000)}:{...r,x:r.x+dx/g.view.zoom,y:r.y+dy/g.view.zoom};paint(key);}
+  if(g.before)for(const [key,r] of Object.entries(g.before)){
+   const node=current.layout[key];if(!node||node.deleted)continue;
+   Object.assign(node,g.kind==='resize'?{w:clamp(r.w+dx/g.view.zoom,80,2000)}:{x:r.x+dx/g.view.zoom,y:r.y+dy/g.view.zoom});paint(key);
+  }
   graph.overlay();
  };
  function finish(e,cancelled=false){

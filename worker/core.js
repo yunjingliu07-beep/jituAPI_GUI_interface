@@ -213,6 +213,8 @@ async function deleteCanvasNodes(req,env,user,id,layout,check){
    if(!entry?.request)continue;
   }
   const task=byId.get(entry?.request||(kind==='task'?uid:undefined));
+  // A submission may still be in flight when its canvas node is deleted.
+  if(!task&&entry?.request)nodes.add('node:'+entry.request);
   if(task){
    const update=taskChange(task);
    if(task.mode==='video'||task.status!=='succeeded')update.whole=true;
@@ -515,6 +517,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.07.2',date:'2026-12-07',title:'画布节点预览与编辑器排布',
+ changes:['图片和视频空白节点使用独立预览框，生成编辑器默认打开在节点下方。','首个生成结果直接显示在发起生成的空白节点中。']
+},{
  version:'2026.12.07.1',date:'2026-12-07',title:'生成编辑器比例图标',
  changes:['图片和视频的比例菜单显示对应宽高比的轮廓图标，自定义比例也有独立图标。']
 },{
