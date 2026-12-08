@@ -526,6 +526,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.08.1',date:'2026-12-08',title:'工作区选择页焕新',
+ changes:['首页以两张居中的卡片展示对话生图和无限画布，手机上改为上下排列。']
+},{
  version:'2026.12.07.8',date:'2026-12-07',title:'生成编辑器随画布缩放',
  changes:['滚轮缩放画布时，生成编辑器的外框、文字和控件与节点按相同倍率缩放。']
 },{
