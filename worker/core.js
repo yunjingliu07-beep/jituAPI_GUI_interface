@@ -526,6 +526,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.09.1',date:'2026-12-09',title:'工作区入口更紧凑',
+ changes:['缩小选择页的对话生图和无限画布入口卡片。']
+},{
  version:'2026.12.08.1',date:'2026-12-08',title:'工作区选择页焕新',
  changes:['首页以两张居中的卡片展示对话生图和无限画布，手机上改为上下排列。']
 },{
