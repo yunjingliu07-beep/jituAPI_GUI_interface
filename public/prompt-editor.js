@@ -149,16 +149,9 @@ export function mountPrompt(input,{value,mentions,placeholder,resolveImage,onCha
  render(value,mentions);
  return {
   read:()=>contents(input),selection,replace,refreshImages,maxLength:limit,
-  removeReference(key,name){
-   const {value,mentions}=contents(input);
-   const matching=mentions.filter(ref=>ref.key===key&&ref.name===name).reverse();
-   let text=value;
-   const surviving=mentions.filter(ref=>ref.key!==key||ref.name!==name);
-   for(const ref of matching){
-    text=text.slice(0,ref.start)+text.slice(ref.start+name.length);
-    for(const current of surviving)if(current.start>ref.start)current.start-=name.length;
-   }
-   render(text,surviving,Math.min(selection().start,text.length));
+  sync(value,mentions){
+   const caret=document.activeElement===input?Math.min(selection().start,value.length):null;
+   render(value,mentions,caret);
   }
  };
 }

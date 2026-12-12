@@ -526,6 +526,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.12.1',date:'2026-12-12',title:'在提示词中引用参考图',
+ changes:['无限画布的生成编辑器仅在 @ 菜单中显示当前参考图，包括连入的图片和手动添加的参考图。','移除参考图后，提示词中对应的图片引用会保留为普通文字。']
+},{
  version:'2026.12.09.1',date:'2026-12-09',title:'工作区入口更紧凑',
  changes:['缩小选择页的对话生图和无限画布入口卡片。']
 },{

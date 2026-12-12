@@ -200,7 +200,7 @@ export function mountCanvas(app){
    if(value.kind&&b.layout[key]?.kind)value.request=b.layout[key].request;
    b.layout[key]=value;paint(key);
   }
-  save(b,values);chrome();
+  save(b,values);chrome();graph.refreshReferences(step);
  }
  async function upload(b,a){
   a.pending=true;a.failed='';if(current===b)draw();
