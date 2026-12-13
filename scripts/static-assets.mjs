@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 const filesByType = {
  'text/html; charset=utf-8': ['index.html','workspaces.html'],
  'text/css; charset=utf-8': ['style.css','workspaces.css','canvas.css','graph-nav.css','media-tools.css'],
- 'application/javascript; charset=utf-8': ['app.js','parameters.js','graph.js','prompt-editor.js','graph-nav.js','node-assistant.js','media-tools.js','canvas.js','activity.js'],
+ 'application/javascript; charset=utf-8': ['app.js','parameters.js','providers.js','graph.js','prompt-editor.js','graph-nav.js','node-assistant.js','media-tools.js','canvas.js','activity.js'],
  'image/svg+xml': ['brand-mark.svg'],
  'image/png': ['cathead.png','cathead+logo.png','site-icon.png'],
  'image/x-icon': ['favicon.ico']

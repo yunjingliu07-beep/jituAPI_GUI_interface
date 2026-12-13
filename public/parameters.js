@@ -3,7 +3,7 @@ const resolutionLabels = {1024:'1K',2048:'2k',4096:'4k'};
 export const imageResolutions = Object.keys(resolutionLabels).map(Number);
 
 export function resolutionLabel(pixels) {
-  return resolutionLabels[pixels] ?? `${pixels} 像素`;
+  return ({1536:'1.5K',3072:'3K',8192:'8K'})[pixels] ?? resolutionLabels[pixels] ?? `${pixels} 像素`;
 }
 
 export function imageSizeLabel(size) {

@@ -1,3 +1,5 @@
+import {imageResolutionValue,toapisModel} from '../public/providers.js';
+const TOAPIS = 'https://api.toapis.cn';
 const UPSTREAM = 'https://www.jituapi.cn';
 const TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const LIMIT = 50 * 1024 * 1024;
@@ -99,12 +101,27 @@ function keyFrom(req){return validateAPIKey(req.headers.get('x-jitu-key'));}
 async function vaultKey(env){assert(/^[a-f0-9]{64}$/.test(env.API_VAULT_KEY||''),'API 密钥存储尚未就绪，请稍后重试。',503);return crypto.subtle.importKey('raw',unhex(env.API_VAULT_KEY),'AES-GCM',false,['encrypt','decrypt']);}
 export async function encryptAPIKey(env,userId,profileId,key){const iv=crypto.getRandomValues(new Uint8Array(12));const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(userId+':'+profileId)},await vaultKey(env),enc.encode(key));return hex(iv)+':'+hex(encrypted);}
 async function decryptAPIKey(env,profile){try{const [iv,cipher]=profile.encrypted_key.split(':');const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:unhex(iv),additionalData:enc.encode(profile.user_id+':'+profile.id)},await vaultKey(env),unhex(cipher));return new TextDecoder().decode(bytes);}catch(e){if(e instanceof AppError)throw e;throw new AppError('这把 API 密钥暂时无法读取，请移除后重新添加。',503);}}
-function publicAPIProfile(p){return {id:p.id,name:p.name,keyHint:p.key_hint,createdAt:p.created_at};}
-async function requestKey(req,env,user){const id=req.headers.get('x-api-profile');if(!id)return {key:keyFrom(req),profileId:null};const profile=await one(env.DB,'SELECT * FROM api_profiles WHERE id=? AND user_id=?',id,user.id);assert(profile,'请选择当前账号中可用的 API。',422);return {key:await decryptAPIKey(env,profile),profileId:profile.id};}
+function publicAPIProfile(p){return {id:p.id,name:p.name,keyHint:p.key_hint,createdAt:p.created_at,provider:p.provider};}
+function profileHash(provider,key){return sha(provider==='toapis'?'toapis:'+key:key);}
+async function requestKey(req,env,user){
+ const id=req.headers.get('x-api-profile');
+ if(!id)return {key:keyFrom(req),profileId:null,provider:'jitu'};
+ const profile=await one(env.DB,'SELECT * FROM api_profiles WHERE id=? AND user_id=?',id,user.id);
+ assert(profile,'请选择当前账号中可用的 API。',422);
+ return {key:await decryptAPIKey(env,profile),profileId:profile.id,provider:profile.provider};
+}
 async function taskKey(req,env,user,task){
- if(task.api_profile_id){const profile=await one(env.DB,'SELECT * FROM api_profiles WHERE id=? AND user_id=?',task.api_profile_id,user.id);if(profile)return decryptAPIKey(env,profile);}
- if(task.api_key_hash){const profile=await one(env.DB,'SELECT * FROM api_profiles WHERE user_id=? AND key_hash=?',user.id,task.api_key_hash);if(profile)return decryptAPIKey(env,profile);const selected=await requestKey(req,env,user);assert(await sha(selected.key)===task.api_key_hash,'这次任务需要原来的 API，请重新添加原密钥后查询。',422);return selected.key;}
- return (await requestKey(req,env,user)).key;
+ if(task.api_profile_id){
+  const profile=await one(env.DB,'SELECT * FROM api_profiles WHERE id=? AND user_id=? AND provider=?',task.api_profile_id,user.id,task.provider);
+  if(profile)return decryptAPIKey(env,profile);
+ }
+ if(task.api_key_hash){
+  const profile=await one(env.DB,'SELECT * FROM api_profiles WHERE user_id=? AND provider=? AND key_hash=?',user.id,task.provider,task.api_key_hash);
+  if(profile)return decryptAPIKey(env,profile);
+ }
+ const selected=await requestKey(req,env,user);
+ assert(selected.provider===task.provider&&(!task.api_key_hash||await profileHash(selected.provider,selected.key)===task.api_key_hash),'这次任务需要原来的 API，请重新添加原密钥后查询。',422);
+ return selected.key;
 }
 const taskConversationJoin='LEFT JOIN conversations c ON c.id=COALESCE(t.conversation_id,t.id) AND c.user_id=t.user_id';
 const taskWorkspace="COALESCE(c.workspace,'canvas')";
@@ -124,6 +141,10 @@ function graphNodeData(value){
  const links=value.inputs||[];
  assert(Array.isArray(links)&&links.length<=80&&links.every(key=>typeof key==='string'&&graphKey.test(key)),'节点连接无效');
  const data={kind:value.kind,title:value.title,prompt:value.prompt,inputs:[...new Set(links)]};
+ if(value.kind==='text'&&value.generationPrompt!=null){
+  assert(typeof value.generationPrompt==='string'&&value.generationPrompt.length<=10000,'生成提示词过长。');
+  data.generationPrompt=value.generationPrompt;
+ }
  if(value.customWidth===true&&['image','video'].includes(value.kind))data.customWidth=true;
  if(value.mentions!=null){
   assert(Array.isArray(value.mentions)&&value.mentions.length<=80&&value.mentions.every(item=>typeof item?.key==='string'&&graphKey.test(item.key)&&typeof item.name==='string'&&item.name.length>0&&item.name.length<=180),'画布引用无效');
@@ -519,13 +540,16 @@ const ACTIVE_TASK_STATUSES = ['submitting','unknown','queued','running'];
 export const GENERATION_TIMEOUT_MESSAGE = '生图超时：即图 API 超过 20 分钟未返回结果，已停止查询，本次任务已结束。你可以重新生图，或在当前会话继续创作。';
 export async function expireTimedOutTasks(env,userId=null) {
  const time=now();
- return run(env.DB,`UPDATE tasks SET status='timed_out',error=?,updated_at=? WHERE mode<>'video' AND status IN ('submitting','unknown','queued','running') AND created_at<=?${userId?' AND user_id=?':''}`,GENERATION_TIMEOUT_MESSAGE,time,time-GENERATION_TIMEOUT_SECONDS,...(userId?[userId]:[]));
+ return run(env.DB,`UPDATE tasks SET status='timed_out',error=?,updated_at=? WHERE provider='jitu' AND mode<>'video' AND status IN ('submitting','unknown','queued','running') AND created_at<=?${userId?' AND user_id=?':''}`,GENERATION_TIMEOUT_MESSAGE,time,time-GENERATION_TIMEOUT_SECONDS,...(userId?[userId]:[]));
 }
 async function accountStorageLimit(env,user) {
  const state=await one(env.DB,'SELECT limit_bytes FROM account_storage WHERE user_id=?',user.id);
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.13.1',date:'2026-12-13',title:'添加 ToAPIs 创作渠道',
+ changes:['添加 API 时可以选择即图或 ToAPIs，模型菜单显示对应供应商。','文本节点可在画布生成编辑器中使用 GPT 6.2 Sol、Claude Haiku 5.5 或 Claude Opus 5.5，生成结果直接更新当前节点。','新增 ToAPIs 的六款图片模型与四款视频模型。']
+},{
  version:'2026.12.12.1',date:'2026-12-12',title:'在提示词中引用参考图',
  changes:['无限画布的生成编辑器仅在 @ 菜单中显示当前参考图，包括连入的图片和手动添加的参考图。','移除参考图后，提示词中对应的图片引用会保留为普通文字。']
 },{
@@ -755,7 +779,7 @@ function cleanSettings(raw) {
   if(raw==null)return null;
   assert(raw&&typeof raw==='object'&&!Array.isArray(raw),'创作设置格式不正确。');
   const settings={};
-  for(const key of ['ratio','customRatioWidth','customRatioHeight','resolution','model','count','mode','videoModel','videoRatio','videoSeconds']) {
+  for(const key of ['ratio','customRatioWidth','customRatioHeight','resolution','model','count','mode','videoModel','videoRatio','videoSeconds','imageProvider','videoProvider','videoResolution','videoInputMode','textModel']) {
     if(raw[key]!=null){assert(['string','number'].includes(typeof raw[key])&&String(raw[key]).length<=150,'创作设置格式不正确。');settings[key]=raw[key];}
   }
   return JSON.stringify(settings);
@@ -896,11 +920,183 @@ async function readVideoInput(req) {
  const taskSettings=referenceURL?JSON.stringify({...JSON.parse(uiSettings),videoReferenceURL:referenceURL}):uiSettings;
  return {p,conversationId:input.conversationId,uiSettings,taskSettings,forward:JSON.stringify(payload),fingerprints,referenceInputs};
 }
+async function toapisFetch(path,key,options={}){
+ try{
+  return await fetch(TOAPIS+path,{...options,redirect:'error',headers:{...options.headers,Authorization:'Bearer '+key},signal:options.signal||AbortSignal.timeout(90000)});
+ }catch{
+  throw new AppError('暂时无法连接 ToAPIs，请稍后核对原请求。',504);
+ }
+}
+function toapisError(data,status=null){
+ const error=data?.error;
+ const code=error?.code??data?.code;
+ const message=safeMessage(error?.message??data?.fail_reason??data?.message??error,null);
+ const summary={401:'ToAPIs 密钥无效或已失效。',402:'ToAPIs 余额或密钥额度不足。',403:'当前 ToAPIs 密钥没有此模型的权限。',429:'ToAPIs 请求过于频繁，请稍后查询。'}[status];
+ return {reason:summary||message||'ToAPIs 未能完成这次请求。',code:code==null?null:safeMessage(String(code),'').slice(0,120),httpStatus:status,upstreamMessage:message};
+}
+async function toapisJSON(response){
+ let data;
+ try{data=await response.json();}catch{
+  if(response.ok)throw new AppError('ToAPIs 没有返回可读取的结果，请稍后核对原请求。',502);
+ }
+ if(!response.ok){
+  const details=toapisError(data,response.status);
+  throw new AppError(details.reason,response.status===401?422:response.status,details);
+ }
+ return data;
+}
+async function generateCanvasText(req,env,user){
+ const {key,provider}=await requestKey(req,env,user);
+ assert(provider==='toapis','生成文本需要使用 ToAPIs 密钥。',422);
+ const input=await bodyJSON(req,65536);
+ assert(toapisModel(input.model,'text'),'请选择支持的 ToAPIs 文本模型。',422);
+ assert(typeof input.prompt==='string'&&input.prompt.trim()&&input.prompt.length<=10000,'请输入 1 至 10000 个字符的文字提示词。',422);
+ assert(Object.keys(input).every(field=>['model','prompt'].includes(field)),'文本生成只接受文字提示词。',422);
+ await rate(env.DB,'node-assist:'+user.id,15,60);
+ const response=await toapisFetch('/v1/chat/completions',key,{
+  method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({
+   model:input.model,messages:[{role:'user',content:input.prompt.trim()}],stream:false,
+   [input.model.startsWith('claude-')?'max_tokens':'max_completion_tokens']:2048
+  })
+ });
+ const data=await toapisJSON(response);
+ const content=data?.choices?.[0]?.message?.content;
+ const text=typeof content==='string'?content:Array.isArray(content)?content.filter(part=>part?.type==='text').map(part=>part.text||'').join(''):'';
+ assert(text.trim(),'ToAPIs 没有返回可展示的文本。',502);
+ assert(text.length<=10000,'生成文本超过节点容量，请缩短生成要求后重试。',422);
+ return json({text});
+}
+const TOAPIS_UNCONFIRMED='ToAPIs 尚未确认这次提交。请查询原任务或在 ToAPIs 控制台核对，避免重复扣费。';
+const TOAPIS_FILE_TYPES={
+ image:TYPES,
+ video:new Set(['video/mp4','video/quicktime']),
+ audio:new Set(['audio/mpeg','audio/wav','audio/x-wav'])
+};
+async function readToapisInput(req,video){
+ let input,form;
+ if((req.headers.get('content-type')||'').startsWith('multipart/form-data')){
+  try{
+   form=await new Response(limitedBody(req.body,LIMIT),{headers:{'Content-Type':req.headers.get('content-type')}}).formData();
+   input=Object.fromEntries(form);
+   input.uiSettings=JSON.parse(input.uiSettings||'{}');
+  }catch(e){
+   if(e instanceof AppError)throw e;
+   throw new AppError('素材或创作设置无法读取，请重新选择。');
+  }
+ }else input=await bodyJSON(req,65536);
+ const model=toapisModel(input?.model,video?'video':'image');
+ assert(model,'请选择支持的 ToAPIs 模型。');
+ const {prompt,conversationId}=input;
+ assert(typeof prompt==='string'&&prompt.trim()&&Array.from(prompt).length<=(model.promptLimit||10000),'请填写符合当前模型长度限制的提示词。');
+ const settings=input.uiSettings||{};
+ cleanSettings(settings);
+ const files={
+  image:[...(form?.getAll('image')||[]),...(form?.getAll('image[]')||[])],
+  video:form?.getAll('video')||[],audio:form?.getAll('audio')||[]
+ };
+ assert(!form?.has('mask')&&input.mode!=='mask','所选 ToAPIs 模型未开放遮罩编辑。');
+ const ratio=video?(input.aspect_ratio??settings.videoRatio):(settings.ratio??input.size);
+ assert(model.ratios.includes(ratio),'请选择当前模型支持的宽高比。');
+ const parameters={model:input.model,prompt:prompt.trim()};
+ if(video){
+  const seconds=Number(input.seconds),resolution=settings.videoResolution||model.defaultResolution||model.resolutions.at(-1);
+  const mode=settings.videoInputMode||'reference';
+  assert(Number.isInteger(seconds)&&seconds>=model.minSeconds&&seconds<=model.maxSeconds,'请选择当前视频模型支持的时长。');
+  assert(model.resolutions.includes(resolution),'请选择当前视频模型支持的分辨率。');
+  assert(['reference','first','both','last'].includes(mode)&&(mode!=='last'||input.model==='happywan'),'请选择当前视频模型支持的参考方式。');
+  if(mode!=='reference'){
+   assert(files.image.length===(mode==='both'?2:1)&&!files.video.length&&!files.audio.length&&!input.input_reference,'请按首尾帧顺序添加所需图片。');
+  }
+  Object.assign(parameters,{duration:seconds,resolution,[input.model==='happywan'?'ratio':'aspect_ratio']:model.adaptiveFrames&&mode!=='reference'?'adaptive':ratio});
+  Object.assign(settings,{videoProvider:'toapis',videoModel:input.model,videoRatio:ratio,videoSeconds:seconds,videoResolution:resolution,videoInputMode:mode,mode:'video'});
+ }else{
+  assert(Number(input.n)===1,'当前 ToAPIs 模型每次只提交一次生成。');
+  assert(['text','edit'].includes(input.mode)&&(files.image.length>0)===(input.mode==='edit'),'请按创作模式添加参考图。');
+  if(model.resolutions.length){
+   const resolution=Number(settings.resolution);
+   assert(model.resolutions.includes(resolution),'请选择当前模型支持的清晰度。');
+   parameters.resolution=imageResolutionValue(resolution);
+   parameters.n=1;
+  }
+  parameters[input.model==='doubao-seedream-5-5'?'aspect_ratio':'size']=ratio;
+  Object.assign(settings,{imageProvider:'toapis',model:input.model,ratio,count:1,mode:input.mode});
+ }
+ assert(files.image.length<=model.references&&files.video.length<=(model.videoReferences||0)&&files.audio.length<=(model.audioReferences||0),'参考素材数量超过模型限制。');
+ let referenceURL=null;
+ if(input.input_reference){
+  assert(video&&settings.videoInputMode==='reference'&&!files.image.length&&typeof input.input_reference==='string'&&input.input_reference.length<=2048,'请上传参考图或填写一条图片直链。');
+  let url;
+  try{url=safeImageURL(input.input_reference);}catch{}
+  assert(url?.protocol==='https:','参考图直链必须使用 HTTPS。');
+  referenceURL=url.href;
+ }
+ const referenceInputs=[];
+ for(const [kind,items] of Object.entries(files)){
+  for(const file of items){
+   assert(file?.size>0&&file.size<=(kind==='image'?20*1024*1024:kind==='audio'?15_000_000:50_000_000)&&TOAPIS_FILE_TYPES[kind].has(file.type),'请使用当前模型支持的素材类型和文件大小。',422);
+   const hash=kind==='image'?(await checkFile(file)).hash:await sha(await file.arrayBuffer());
+   referenceInputs.push({file,kind,hash});
+  }
+ }
+ const uiSettings=cleanSettings(settings);
+ return {
+  p:{mode:video?'video':input.mode,model:input.model,prompt:prompt.trim(),size:ratio,n:1},
+  conversationId,uiSettings,taskSettings:referenceURL?JSON.stringify({...JSON.parse(uiSettings),videoReferenceURL:referenceURL}):uiSettings,
+  parameters,referenceURL,referenceInputs,
+  fingerprints:[parameters,settings.videoInputMode,referenceURL,...referenceInputs.map(({kind,hash})=>[kind,hash])]
+ };
+}
+const toapisTaskPath=(task,id)=>task.model==='midjourney'?'/v1/midjourney/'+encodeURIComponent(id):
+ '/v1/'+(task.mode==='video'?'videos':'images')+'/generations/'+encodeURIComponent(id);
+async function uploadToapisReferences(key,input){
+ const media={image:[],video:[],audio:[]};
+ for(const {file,kind} of input.referenceInputs){
+  const form=new FormData();
+  form.set('file',file);
+  const result=await toapisJSON(await toapisFetch('/v1/uploads/'+kind+'s',key,{method:'POST',body:form}));
+  assert(result?.success!==false&&typeof result?.data?.url==='string','ToAPIs 没有返回可用的素材地址。',502);
+  media[kind].push(safeImageURL(result.data.url).href);
+ }
+ if(input.referenceURL)media.image.push(input.referenceURL);
+ return media;
+}
+function toapisPayload(input,media,idem){
+ const payload={...input.parameters};
+ const {model,mode}=input.p;
+ if(model!=='midjourney')payload.client_business_id=idem;
+ if(mode!=='video'){
+  if(media.image.length)payload[toapisModel(model,'image').imageField]=media.image;
+  return payload;
+ }
+ const {videoInputMode}=JSON.parse(input.uiSettings);
+ const frames=videoInputMode!=='reference';
+ if(model==='magi-2'){
+  payload.video_generation_mode=frames?'first_frame_image_to_video':Object.values(media).some(list=>list.length)?'reference_to_video':'text_to_video';
+  if(media.image.length)payload.image_urls=frames?media.image.slice(0,1):media.image;
+  if(videoInputMode==='both')payload.last_frame_url=media.image[1];
+  if(media.video.length)payload.video_urls=media.video;
+  if(media.audio.length)payload.audio_urls=media.audio;
+ }else{
+  const roles={first:['first_frame'],both:['first_frame','last_frame'],last:['last_frame']};
+  if(media.image.length)payload.image_with_roles=media.image.map((url,index)=>({url,role:frames?roles[videoInputMode][index]:'reference_image'}));
+  if(media.video.length)payload.video_with_roles=media.video.map(url=>({url,role:'reference_video'}));
+  if(media.audio.length)payload.audio_with_roles=media.audio.map(url=>({url,role:'reference_audio'}));
+ }
+ return payload;
+}
 async function createTask(req,env,user,workspace,video=false) {
-  const {key,profileId}=await requestKey(req,env,user), idem=req.headers.get('idempotency-key');assert(/^[a-f0-9-]{36}$/.test(idem||''),'提交标记无效，请刷新页面。');
+  const {key,profileId,provider}=await requestKey(req,env,user), isToapis=provider==='toapis', idem=req.headers.get('idempotency-key');assert(/^[a-f0-9-]{36}$/.test(idem||''),'提交标记无效，请刷新页面。');
+  const requestedProvider=req.headers.get('x-api-provider');
+  assert(!requestedProvider||requestedProvider===provider,'请选择与模型供应商一致的 API 密钥。',422);
   assert(Number(req.headers.get('content-length')||0)<=LIMIT,'上传总大小不能超过 50 MiB。',413);
   let p, forward, headers={}, fingerprints=[],conversationId=null,uiSettings=null,taskSettings=null,referenceInputs=[];
-  if(video){
+  let toapisInput;
+  if(isToapis){
+   toapisInput=await readToapisInput(req,video);
+   ({p,fingerprints,conversationId,uiSettings,taskSettings,referenceInputs}=toapisInput);
+   headers['Content-Type']='application/json';
+  }else if(video){
    ({p,forward,fingerprints,conversationId,uiSettings,taskSettings,referenceInputs}=await readVideoInput(req));
    headers['Content-Type']='application/json';
   }else if((req.headers.get('content-type')||'').startsWith('multipart/form-data')) {
@@ -921,8 +1117,9 @@ async function createTask(req,env,user,workspace,video=false) {
     if(mask)forward.set('mask',mask,'mask.png');
   } else {const input=await bodyJSON(req,20000);p=validateParams(input);conversationId=input.conversationId;uiSettings=cleanSettings(input.uiSettings);assert(p.mode==='text','图生图请通过上传窗口选择参考图片。');forward=JSON.stringify({model:p.model,prompt:p.prompt,n:p.n,size:p.size,async:true});headers['Content-Type']='application/json';}
   taskSettings??=uiSettings;
-  const reusable=task=>task.upstream_id||['succeeded','failed','expired','timed_out'].includes(task.status)||video&&task.status==='unknown';
-  const fingerprint=await sha(JSON.stringify([p.mode,p.model,p.prompt,p.n,p.size,fingerprints,await sha(key),...(conversationId?[conversationId]:[])]));
+  const reusable=task=>task.upstream_id||['succeeded','failed','expired','timed_out'].includes(task.status)||(video||isToapis)&&task.status==='unknown';
+  const keyHash=await profileHash(provider,key);
+  const fingerprint=await sha(JSON.stringify([p.mode,p.model,p.prompt,p.n,p.size,fingerprints,keyHash,...(conversationId?[conversationId]:[])]));
   const existing=await one(env.DB,'SELECT * FROM tasks WHERE user_id=? AND idempotency_key=?',user.id,idem);
   if(existing){await visibleTask(env,user,existing.id,workspace);assert(existing.fingerprint===fingerprint,'恢复原提交时，请保持原来的文字、参数和图片不变。',409);if(reusable(existing))return json({task:publicTask(existing)});}
   await rate(env.DB,`generate:${user.id}`,20,60);
@@ -944,7 +1141,7 @@ async function createTask(req,env,user,workspace,video=false) {
    await enforceStorage(env,user,target,reserve,check);
    if(!current){
     conversationId=await ensureConversation(env,user,workspace,target,p.prompt,uiSettings);
-    await run(env.DB,'INSERT INTO tasks (id,user_id,idempotency_key,fingerprint,mode,prompt,model,size,count,status,created_at,updated_at,conversation_id,ui_settings,api_profile_id,api_key_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',taskId,user.id,idem,fingerprint,p.mode,p.prompt,p.model,p.size,p.n,'submitting',now(),now(),conversationId,taskSettings,profileId,await sha(key));
+    await run(env.DB,'INSERT INTO tasks (id,user_id,idempotency_key,fingerprint,mode,prompt,model,size,count,status,created_at,updated_at,conversation_id,ui_settings,api_profile_id,api_key_hash,provider) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',taskId,user.id,idem,fingerprint,p.mode,p.prompt,p.model,p.size,p.n,'submitting',now(),now(),conversationId,taskSettings,profileId,keyHash,provider);
     await run(env.DB,'UPDATE conversations SET settings=COALESCE(?,settings),updated_at=? WHERE id=? AND user_id=?',uiSettings,now(),conversationId,user.id);
     task=await one(env.DB,'SELECT * FROM tasks WHERE id=?',taskId);
    }
@@ -954,8 +1151,8 @@ async function createTask(req,env,user,workspace,video=false) {
     await check();
     await enforceStorage(env,user,task.conversation_id||task.id,0,check);
    }catch(e){
-    const statusFilter=video?"status='submitting'":"status<>'timed_out'";
-    await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=? WHERE id=? AND ${statusFilter}`,video?'submitting':'unknown',storedError(e),now(),task.id);
+    const statusFilter=video||isToapis?"status='submitting'":"status<>'timed_out'";
+    await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=? WHERE id=? AND ${statusFilter}`,video||isToapis?'submitting':'unknown',storedError(e),now(),task.id);
     throw e;
    }
   });
@@ -963,33 +1160,51 @@ async function createTask(req,env,user,workspace,video=false) {
   await expireTimedOutTasks(env,user.id);
   task=await visibleTask(env,user,task.id);
   if(task.status==='timed_out')return json({task:publicTask(task)});
-  if(video){
-   // The same local submission can only make one paid upstream request.
-   const claimed=await one(env.DB,`UPDATE tasks SET status='unknown',error=?,updated_at=? WHERE id=? AND status='submitting' RETURNING id`,VIDEO_UNKNOWN,now(),task.id);
+  if(video||isToapis){
+   // A local submission can claim the paid request only once.
+   const claimed=await one(env.DB,`UPDATE tasks SET status='unknown',error=?,updated_at=?,next_upstream_query=? WHERE id=? AND status='submitting' RETURNING id`,isToapis?TOAPIS_UNCONFIRMED:VIDEO_UNKNOWN,now(),isToapis?now()+120:null,task.id);
    if(!claimed)return json({task:publicTask(await visibleTask(env,user,task.id))});
+  }
+  if(isToapis){
+   try{
+    const media=await uploadToapisReferences(key,toapisInput);
+    await visibleTask(env,user,task.id,workspace);
+    forward=JSON.stringify(toapisPayload(toapisInput,media,idem));
+   }catch(e){
+    await run(env.DB,"UPDATE tasks SET status='submitting',error=?,next_upstream_query=NULL WHERE id=? AND status='unknown' AND upstream_id IS NULL",storedError(e),task.id);
+    throw e;
+   }
   }
   const activityId=uid(),startedAt=now();
   await run(env.DB,"INSERT INTO api_activity(id,task_id,user_id,email,started_at,source,mode,model,requested_count,outcome,task_status,updated_at) VALUES (?,?,?,?,?,'live',?,?,?,'pending',?,?)",activityId,task.id,user.id,user.email,startedAt,p.mode,p.model,p.n,task.status,startedAt);
   let data,responseStatus=null;
   try{
-   const endpoint=video?'/v1/videos':p.mode==='text'?'/v1/images/generations':'/v1/images/edits';
-   const timeLeft=video?90000:(task.created_at+GENERATION_TIMEOUT_SECONDS)*1000-Date.now();
-   const response=await upstream(endpoint,key,{method:'POST',headers:{...headers,'Idempotency-Key':idem},body:forward,signal:AbortSignal.timeout(Math.max(1,Math.min(90000,timeLeft)))});
-   responseStatus=response.status;data=await upstreamJSON(response,video);
-   const id=data.id??data.jitu?.request_id;assert(id!=null&&/^[a-zA-Z0-9_-]{1,150}$/.test(String(id)),video?VIDEO_UNKNOWN:'生图服务未返回有效任务编号，请保留原提交并稍后核对。',502);
-   const acceptedStatus=video?videoStatus(data.status,'queued'):data.data?'succeeded':['queued','running','succeeded','failed','expired'].includes(data.status)?data.status:'queued';
+   const endpoint=isToapis?(video?'/v1/videos/generations':p.model==='midjourney'?'/v1/midjourney/generations/imagine':'/v1/images/generations'):video?'/v1/videos':p.mode==='text'?'/v1/images/generations':'/v1/images/edits';
+   const timeLeft=video||isToapis?90000:(task.created_at+GENERATION_TIMEOUT_SECONDS)*1000-Date.now();
+   const response=await (isToapis?toapisFetch:upstream)(endpoint,key,{method:'POST',headers:{...headers,'Idempotency-Key':idem},body:forward,signal:AbortSignal.timeout(Math.max(1,Math.min(90000,timeLeft)))});
+   responseStatus=response.status;data=await (isToapis?toapisJSON:upstreamJSON)(response,video);
+   const id=data.id??data.jitu?.request_id;assert(id!=null&&/^[a-zA-Z0-9_-]{1,150}$/.test(String(id)),isToapis?TOAPIS_UNCONFIRMED:video?VIDEO_UNKNOWN:'生图服务未返回有效任务编号，请保留原提交并稍后核对。',502);
+   const acceptedStatus=video||isToapis?videoStatus(data.status,'queued'):data.data?'succeeded':['queued','running','succeeded','failed','expired'].includes(data.status)?data.status:'queued';
    await run(env.DB,"UPDATE api_activity SET outcome='accepted',http_status=?,responded_at=?,upstream_id=?,task_status=COALESCE((SELECT status FROM tasks WHERE id=api_activity.task_id),?),updated_at=? WHERE id=?",responseStatus,now(),String(id),acceptedStatus,now(),activityId);
   }
-  catch(e){await expireTimedOutTasks(env,user.id);const latest=await visibleTask(env,user,task.id);if(latest.status==='timed_out')return json({task:publicTask(latest)});const ambiguous=!responseStatus||e.status>=500||responseStatus===429||video&&responseStatus===409||(responseStatus>=200&&responseStatus<300);
+  catch(e){await expireTimedOutTasks(env,user.id);const latest=await visibleTask(env,user,task.id);if(latest.status==='timed_out')return json({task:publicTask(latest)});const ambiguous=!responseStatus||e.status>=500||responseStatus===429||(video||isToapis)&&responseStatus===409||(responseStatus>=200&&responseStatus<300);
    await run(env.DB,'UPDATE api_activity SET outcome=?,http_status=?,responded_at=?,updated_at=? WHERE id=?',ambiguous?'unknown':'rejected',responseStatus,now(),now(),activityId);
-   await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out'`,ambiguous?'unknown':'failed',video&&ambiguous?VIDEO_UNKNOWN:storedError(e),now(),task.id);
-   if(video&&ambiguous)return json({task:publicTask(await visibleTask(env,user,task.id))},202);
+   await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out' AND (?=0 OR upstream_id IS NULL)`,ambiguous?'unknown':'failed',(video||isToapis)&&ambiguous?(isToapis?TOAPIS_UNCONFIRMED:VIDEO_UNKNOWN):storedError(e),now(),task.id,isToapis?1:0);
+   if((video||isToapis)&&ambiguous)return json({task:publicTask(await visibleTask(env,user,task.id))},202);
    throw e;
   }
   await expireTimedOutTasks(env,user.id);
   if((await visibleTask(env,user,task.id)).status==='timed_out')return json({task:publicTask(await visibleTask(env,user,task.id))});
   const upstreamID=data.id??data.jitu?.request_id;assert(upstreamID!=null,'生图服务未返回任务编号，请保留原提交并稍后核对。',502);
   assert(/^[a-zA-Z0-9_-]{1,150}$/.test(String(upstreamID)),'生图服务返回的任务编号无法识别，请联系支持核对。',502);
+  if(isToapis){
+   const status=videoStatus(data.status,'queued');
+   const media=status==='succeeded'?toapisMedia(data,task):[];
+   const effective=status==='succeeded'&&!media.length?'running':status;
+   await run(env.DB,`UPDATE tasks SET upstream_id=?,status=?,error=?,updated_at=?,next_upstream_query=?,upstream_expires_at=?,upstream_media=?,upstream_billing=? WHERE id=? AND status='unknown'`,
+    String(upstreamID),effective,effective==='failed'?JSON.stringify(toapisError(data)):null,now(),now()+8,toapisExpiry(data),media.length?JSON.stringify(media):null,toapisBilling(data),task.id);
+   return json({task:publicTask(await visibleTask(env,user,task.id))},202);
+  }
   const status=video?videoStatus(data.status,'queued'):data.data?'succeeded':['queued','running','succeeded','failed','expired'].includes(data.status)?data.status:'queued';
   const error=status==='failed'?JSON.stringify((video?videoError:explainUpstreamError)(data)):video&&status==='unknown'?VIDEO_UNKNOWN:null;
   await run(env.DB,`UPDATE tasks SET upstream_id=?,status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out'`,String(upstreamID),status,error,now(),task.id);
@@ -998,10 +1213,105 @@ async function createTask(req,env,user,workspace,video=false) {
   if(saved.status==='succeeded'&&data.data)saved=await archiveTaskResult(env,user,saved,data);
   return json({task:publicTask(saved),result:saved.status==='succeeded'&&data.data?(saved.results_ready?savedResult(saved):removeDeletedImages(saved,data)):undefined},202);
 }
-export function publicTask(t) {if(t.mode!=='video'&&ACTIVE_TASK_STATUSES.includes(t.status)&&t.created_at+GENERATION_TIMEOUT_SECONDS<=now())t={...t,status:'timed_out',error:GENERATION_TIMEOUT_MESSAGE};const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,deletedImages:t.deleted_result_mask?Array.from({length:t.result_count||t.count},(_,index)=>index).filter(index=>resultDeleted(t,index)):[],resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:t.mode!=='video'&&t.created_at+43200<now()&&t.status==='succeeded'&&!taskResults(t).some(f=>f.ready)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
+export function publicTask(t) {if(t.provider!=='toapis'&&t.mode!=='video'&&ACTIVE_TASK_STATUSES.includes(t.status)&&t.created_at+GENERATION_TIMEOUT_SECONDS<=now())t={...t,status:'timed_out',error:GENERATION_TIMEOUT_MESSAGE};const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,provider:t.provider||'jitu',billing:t.upstream_billing?JSON.parse(t.upstream_billing):null,expiresAt:t.upstream_expires_at||null,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,deletedImages:t.deleted_result_mask?Array.from({length:t.result_count||t.count},(_,index)=>index).filter(index=>resultDeleted(t,index)):[],resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:isExpiredTask(t)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
+function toapisExpiry(data){
+ const value=Number(data?.expires_at);
+ return Number.isSafeInteger(value)&&value>0?value:null;
+}
+function toapisBilling(data){
+ const value=data?.billing;
+ if(!['pending','settled','refunded'].includes(value?.status))return null;
+ const billing={status:value.status};
+ for(const field of ['credits','cost_usd']){
+  if(typeof value[field]==='string'&&/^\d+(\.\d+)?$/.test(value[field]))billing[field]=value[field];
+ }
+ return JSON.stringify(billing);
+}
+function toapisMedia(data,task){
+ const items=task.model==='midjourney'&&data.grid_image_url?[{url:data.grid_image_url}]:data.result?.data;
+ return (Array.isArray(items)?items:[]).slice(0,16).flatMap(item=>{
+  if(typeof item?.url!=='string')return [];
+  const urls={};
+  for(const field of ['url','fallback_url']){
+   if(typeof item[field]==='string'&&item[field].length<=4096){
+    try{urls[field]=safeImageURL(item[field]).href;}catch{}
+   }
+  }
+  return urls.url?[urls]:[];
+ });
+}
+function readUpstreamMedia(task){
+ try{const value=JSON.parse(task.upstream_media);return Array.isArray(value)?value:[];}catch{return [];}
+}
+function isExpiredTask(task){
+ if(task.status!=='succeeded'||taskResults(task).some(file=>file.ready))return false;
+ if(task.provider==='toapis')return task.upstream_expires_at>0&&task.upstream_expires_at<=now();
+ return task.mode!=='video'&&task.created_at+43200<now();
+}
+async function toapisTaskResult(env,user,task,req,archive){
+ const {id}=task;
+ if(task.results_ready)return {task:publicTask(task),result:savedResult(task)};
+ if(task.status==='succeeded'){
+  const media={data:readUpstreamMedia(task)};
+  if(task.mode!=='video'&&archive&&media.data.length&&!isExpiredTask(task))task=await archiveTaskResult(env,user,task,media);
+  return {task:publicTask(task),result:task.mode==='video'?undefined:(task.results_ready?savedResult(task):removeDeletedImages(task,media))};
+ }
+ const providerID=task.upstream_id||(task.status==='unknown'&&task.model!=='midjourney'?task.idempotency_key:null);
+ if(!providerID||!['queued','running','unknown'].includes(task.status))return {task:publicTask(task)};
+ const claimed=await one(env.DB,`UPDATE tasks SET next_upstream_query=? WHERE id=? AND status IN ('queued','running','unknown') AND COALESCE(next_upstream_query,0)<=? RETURNING id`,now()+8+Math.floor(Math.random()*3),id,now());
+ if(!claimed)return {task:publicTask(await visibleTask(env,user,id))};
+ const key=await taskKey(req,env,user,task);
+ const response=await toapisFetch(toapisTaskPath(task,providerID),key);
+ if(response.status===404&&!task.upstream_id){
+  await response.body?.cancel();
+  await run(env.DB,'UPDATE tasks SET next_upstream_query=? WHERE id=?',now()+30,id);
+  return {task:publicTask(task)};
+ }
+ if(response.status===429||response.status===503){
+  const retry=response.headers.get('Retry-After');
+  const seconds=retry==null?0:/^\d+$/.test(retry)?Number(retry):Math.ceil((Date.parse(retry)-Date.now())/1000);
+  await run(env.DB,'UPDATE tasks SET next_upstream_query=? WHERE id=?',now()+Math.max(15,Math.min(Number.isFinite(seconds)?seconds:0,86400)),id);
+ }
+ const data=await toapisJSON(response);
+ const status=videoStatus(data?.status);
+ assert(status,'暂时无法识别 ToAPIs 任务状态，请稍后再查询。',502);
+ const upstreamID=String(data.id||task.upstream_id||'');
+ assert(/^[a-zA-Z0-9_-]{1,150}$/.test(upstreamID),'ToAPIs 未返回有效任务编号。',502);
+ const media=status==='succeeded'?toapisMedia(data,task):[];
+ // Some models report completion before the downloadable file is available.
+ const accepted=status==='succeeded'&&!media.length?'running':status;
+ const error=accepted==='failed'?JSON.stringify(toapisError(data)):null;
+ await run(env.DB,`UPDATE tasks SET upstream_id=?,status=?,error=?,updated_at=?,upstream_expires_at=COALESCE(?,upstream_expires_at),upstream_media=COALESCE(?,upstream_media),upstream_billing=COALESCE(?,upstream_billing)
+   WHERE id=? AND status IN ('queued','running','unknown') AND NOT(status='running' AND ?='queued')`,
+ upstreamID,accepted,error,now(),toapisExpiry(data),media.length?JSON.stringify(media):null,toapisBilling(data),id,accepted);
+ task=await visibleTask(env,user,id);
+ if(task.status==='succeeded')return toapisTaskResult(env,user,task,req,archive);
+ return {task:publicTask(task)};
+}
+async function openToapisVideo(task,req){
+ const range=req.headers.get('range');
+ const source=readUpstreamMedia(task)[0];
+ for(const address of [source?.url,source?.fallback_url].filter(Boolean)){
+  let url=safeImageURL(address);
+  try{
+   for(let redirects=0;redirects<4;redirects++){
+    const response=await fetch(url.href,{redirect:'manual',headers:range?{Range:range}:{},signal:AbortSignal.any([req.signal,AbortSignal.timeout(90000)])});
+    if(response.ok||response.status===416)return response;
+    await response.body?.cancel();
+    const location=response.headers.get('location');
+    if(response.status<300||response.status>=400||!location)break;
+    url=safeImageURL(new URL(location,url).href);
+   }
+  }catch{
+   if(req.signal.aborted)break;
+  }
+ }
+ throw new AppError('暂时无法读取 ToAPIs 视频，请稍后重试。',502);
+}
 async function taskResult(env,user,id,req,workspace=null,{archive=true}={}) {
   await expireTimedOutTasks(env,user.id);
   const task=await visibleTask(env,user,id,workspace);
+  if(task.provider==='toapis')return await toapisTaskResult(env,user,task,req,archive);
   if(task.mode==='video')return await videoTaskResult(env,user,task,req);
   if(task.results_ready)return {task:publicTask(task),result:savedResult(task)};
   const partial=taskResults(task).some(f=>f.ready);
@@ -1038,16 +1348,16 @@ async function videoTaskResult(env,user,task,req) {
 async function downloadVideo(env,user,workspace,id,req) {
  const task=await visibleTask(env,user,id,workspace);
  assert(task.mode==='video','找不到这条视频。',404);
- assert(task.status!=='expired','即图的视频文件已过期。',410);
+ assert(task.status!=='expired'&&!isExpiredTask(task),'视频文件已过期。',410);
  assert(task.status==='succeeded'&&task.upstream_id,'视频还没有生成完成。',409);
- const key=await taskKey(req,env,user,task),range=req.headers.get('range');
- const response=await upstream(`/v1/videos/${encodeURIComponent(task.upstream_id)}/content`,key,{
-  headers:range?{Range:range}:{}
- });
+ const range=req.headers.get('range');
+ const response=task.provider==='toapis'?await openToapisVideo(task,req):
+  await upstream(`/v1/videos/${encodeURIComponent(task.upstream_id)}/content`,await taskKey(req,env,user,task),{headers:range?{Range:range}:{}});
+
  const headers=new Headers({'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
  for(const name of ['Accept-Ranges','Content-Range'])if(response.headers.has(name))headers.set(name,response.headers.get(name));
  if(response.status===416){await response.body?.cancel();return new Response(null,{status:416,headers});}
- if(response.status===410||response.status===404&&task.updated_at+86400<=now()){
+ if(task.provider==='jitu'&&(response.status===410||response.status===404&&task.updated_at+86400<=now())){
   await response.body?.cancel();
   await run(env.DB,"UPDATE tasks SET status='expired',updated_at=? WHERE id=? AND status='succeeded'",now(),task.id);
   throw new AppError('即图的视频文件已过期。',410);
@@ -1056,7 +1366,7 @@ async function downloadVideo(env,user,workspace,id,req) {
  const type=response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
  if(type&&!['video/mp4','video/webm','video/quicktime','application/octet-stream'].includes(type)){
   await response.body?.cancel();
-  throw new AppError('即图未返回可播放的视频文件，请稍后重试。',502);
+  throw new AppError('供应商未返回可播放的视频文件，请稍后重试。',502);
  }
  const ext=type==='video/webm'?'webm':type==='video/quicktime'?'mov':'mp4';
  const attachment=new URL(req.url).searchParams.has('download');
@@ -1200,7 +1510,7 @@ async function downloadImage(env,user,workspace,id,index,req) {
  let task=await visibleTask(env,user,id,workspace);assert(task.mode!=='video','这条创作结果是视频。',404);assert(!resultDeleted(task,index),'这张图片已删除。',404);let stored=await storedImage(env,user,task,index);if(stored)return stored;
  let result;
  try{result=await taskResult(env,user,id,req,workspace,{archive:false});}
- catch(e){if(e instanceof AppError&&e.status===504)throw new AppError('暂时无法连接即图获取原图，请稍后重试下载。',504);throw e;}
+ catch(e){if(e instanceof AppError&&e.status===504)throw new AppError('暂时无法连接供应商获取原图，请稍后重试下载。',504);throw e;}
  assert(result.task.status==='succeeded','图片还没有生成完成或未保存的结果已过期。',409);
  task=await visibleTask(env,user,id,workspace);assert(!resultDeleted(task,index),'这张图片已删除。',404);stored=await storedImage(env,user,task,index);if(stored)return stored;
  const item=result.result?.data?.[index];assert(item&&(item.b64_json||item.url),'这张图片尚未保存，供应商结果也可能已过期。',404);
@@ -1211,11 +1521,12 @@ async function downloadImage(env,user,workspace,id,index,req) {
 export async function syncPendingResults(env,limit=10) {
  await expireTimedOutTasks(env);
  const rows=await env.DB.prepare(`SELECT t.id,t.user_id,u.email,
-  (SELECT p.id FROM api_profiles p WHERE p.user_id=t.user_id AND (p.id=t.api_profile_id OR p.key_hash=t.api_key_hash) ORDER BY p.created_at LIMIT 1) AS profile_id
+  (SELECT p.id FROM api_profiles p WHERE p.user_id=t.user_id AND p.provider=t.provider AND (p.id=t.api_profile_id OR p.key_hash=t.api_key_hash) ORDER BY p.created_at LIMIT 1) AS profile_id
   FROM tasks t JOIN users u ON u.id=t.user_id LEFT JOIN conversations c ON c.id=COALESCE(t.conversation_id,t.id)
-  WHERE ((t.mode<>'video' AND t.status IN ('queued','running','succeeded') AND t.results_ready=0 AND t.created_at>?) OR (t.mode='video' AND t.status IN ('queued','running','unknown') AND t.upstream_id IS NOT NULL AND t.created_at>?)) AND t.updated_at<=? AND c.deleted_at IS NULL
-  AND EXISTS(SELECT 1 FROM api_profiles p WHERE p.user_id=t.user_id AND (p.id=t.api_profile_id OR p.key_hash=t.api_key_hash))
-  ORDER BY t.updated_at,t.id LIMIT ?`).bind(now()-43200,now()-86400,now()-5,limit).all();
+  WHERE ((t.provider='jitu' AND ((t.mode<>'video' AND t.status IN ('queued','running','succeeded') AND t.results_ready=0 AND t.created_at>?) OR (t.mode='video' AND t.status IN ('queued','running','unknown') AND t.upstream_id IS NOT NULL AND t.created_at>?)))
+  OR (t.provider='toapis' AND COALESCE(t.next_upstream_query,0)<=? AND t.created_at>? AND (t.status IN ('queued','running') OR (t.status='unknown' AND t.model<>'midjourney') OR (t.status='succeeded' AND t.mode<>'video' AND t.results_ready=0 AND (t.upstream_expires_at IS NULL OR t.upstream_expires_at>?))))) AND t.updated_at<=? AND c.deleted_at IS NULL
+  AND EXISTS(SELECT 1 FROM api_profiles p WHERE p.user_id=t.user_id AND p.provider=t.provider AND (p.id=t.api_profile_id OR p.key_hash=t.api_key_hash))
+  ORDER BY t.updated_at,t.id LIMIT ?`).bind(now()-43200,now()-86400,now(),now()-2592000,now(),now()-5,limit).all();
  for(const row of rows.results){
   if(env.RESULTS_STOPPED)break;
   try{await taskResult(env,{id:row.user_id,email:row.email},row.id,new Request('https://internal.invalid/api/tasks/'+row.id,{headers:{'x-api-profile':row.profile_id}}));}catch{}
@@ -1347,13 +1658,22 @@ export function createHandler(assets) {
         await run(env.DB,'DELETE FROM sessions WHERE user_id=?',user.id);return await sessionResponse(env.DB,{...user,password_hash:hash});
       }
       if(path==='/api/auth/logout' && req.method==='POST'){await run(env.DB,'DELETE FROM sessions WHERE token_hash=?',user.token_hash);return json({ok:true},200,{'Set-Cookie':'__Host-jitu=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0'});}
-      if(path==='/api/models' && req.method==='GET') {const data=await upstreamJSON(await upstream('/api/models',(await requestKey(req,env,user)).key));return json({models:data});}
+      if(path==='/api/models' && req.method==='GET'){
+        const {key,provider}=await requestKey(req,env,user);
+        if(provider==='jitu')return json({models:await upstreamJSON(await upstream('/api/models',key))});
+        const type=new URL(req.url).searchParams.get('type')||'image';
+        assert(['image','video','text','all'].includes(type),'无效的模型类型。');
+        const data=await toapisJSON(await toapisFetch('/v1/models?type='+type,key));
+        return json({models:(Array.isArray(data.data)?data.data:[]).filter(item=>type==='all'?['image','video','text'].some(kind=>toapisModel(item?.id,kind)):toapisModel(item?.id,type))});
+      }
       if(path==='/api/onboarding/complete'&&req.method==='POST'){await run(env.DB,'UPDATE users SET onboarding_completed_at=? WHERE id=?',now(),user.id);return json({ok:true});}
       if(path==='/api/api-profiles'&&req.method==='GET'){const rows=await env.DB.prepare('SELECT * FROM api_profiles WHERE user_id=? ORDER BY created_at,id').bind(user.id).all();return json({profiles:rows.results.map(publicAPIProfile),selectedId:rows.results.some(p=>p.id===user.selected_api_id)?user.selected_api_id:rows.results[0]?.id||null});}
       if(path==='/api/api-profiles'&&req.method==='POST'){
-        const input=await bodyJSON(req);const key=validateAPIKey(input.key);assert(typeof input.name==='string'&&input.name.trim()&&input.name.length<=40,'请为 API 填写 1 至 40 个字符的名称。');await rate(env.DB,`api-profile:${user.id}`,30,60);
-        const hash=await sha(key);let profile=await one(env.DB,'SELECT * FROM api_profiles WHERE user_id=? AND key_hash=?',user.id,hash);
-        if(!profile){const count=await one(env.DB,'SELECT COUNT(*) AS n FROM api_profiles WHERE user_id=?',user.id);assert(count.n<20,'一个账号最多保存 20 把 API，请先移除不需要的密钥。');const id=uid();await run(env.DB,'INSERT OR IGNORE INTO api_profiles (id,user_id,name,encrypted_key,key_hash,key_hint,created_at) VALUES (?,?,?,?,?,?,?)',id,user.id,input.name.trim(),await encryptAPIKey(env,user.id,id,key),hash,'•••• '+key.slice(-4),now());profile=await one(env.DB,'SELECT * FROM api_profiles WHERE key_hash=? AND user_id=?',hash,user.id);}
+        const input=await bodyJSON(req);const key=validateAPIKey(input.key),provider=input.provider??'jitu';
+        assert(['jitu','toapis'].includes(provider),'请选择支持的 API 供应商。');
+        assert(typeof input.name==='string'&&input.name.trim()&&input.name.length<=40,'请为 API 填写 1 至 40 个字符的名称。');await rate(env.DB,`api-profile:${user.id}`,30,60);
+        const hash=await profileHash(provider,key);let profile=await one(env.DB,'SELECT * FROM api_profiles WHERE user_id=? AND key_hash=?',user.id,hash);
+        if(!profile){const count=await one(env.DB,'SELECT COUNT(*) AS n FROM api_profiles WHERE user_id=?',user.id);assert(count.n<20,'一个账号最多保存 20 把 API，请先移除不需要的密钥。');const id=uid();await run(env.DB,'INSERT OR IGNORE INTO api_profiles (id,user_id,name,encrypted_key,key_hash,key_hint,created_at,provider) VALUES (?,?,?,?,?,?,?,?)',id,user.id,input.name.trim(),await encryptAPIKey(env,user.id,id,key),hash,'•••• '+key.slice(-4),now(),provider);profile=await one(env.DB,'SELECT * FROM api_profiles WHERE key_hash=? AND user_id=?',hash,user.id);}
         await run(env.DB,'UPDATE users SET selected_api_id=? WHERE id=?',profile.id,user.id);return json({profile:publicAPIProfile(profile)},201);
       }
       const apiProfileMatch=path.match(/^\/api\/api-profiles\/([a-f0-9-]{36})$/);
@@ -1362,6 +1682,7 @@ export function createHandler(assets) {
         if(req.method==='DELETE'){await run(env.DB,'DELETE FROM api_profiles WHERE id=? AND user_id=?',profile.id,user.id);if(user.selected_api_id===profile.id)await run(env.DB,'UPDATE users SET selected_api_id=NULL WHERE id=?',user.id);return json({ok:true});}
         await run(env.DB,'UPDATE users SET selected_api_id=? WHERE id=?',profile.id,user.id);return json({ok:true});
       }
+      if(workspace==='canvas'&&path==='/api/text-generate'&&req.method==='POST')return await generateCanvasText(req,env,user);
       if(workspace==='canvas'&&path==='/api/node-assist'&&req.method==='POST')return await nodeAssist(req,env,user);
       if(workspace==='canvas'&&path==='/api/canvas-library')return await canvasLibrary(req,env,user);
       const board=path.match(/^\/api\/canvas\/([a-f0-9-]{36})(?:\/([a-f0-9-]{36}))?$/);

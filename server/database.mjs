@@ -16,7 +16,8 @@ const migrations=[
  ['0009_storage_quota_3gb',null,null],
  ['0010_canvas','conversations','canvas_layout'],
  ['0011_canvas_node_deletion','tasks','deleted_result_mask'],
- ['0012_workspace_history','conversations','workspace']
+ ['0012_workspace_history','conversations','workspace'],
+ ['0013_toapis','tasks','provider']
 ];
 export function databaseFile(directory){return resolve(directory,'studio.sqlite');}
 export function migrate(directory){
@@ -41,7 +42,8 @@ export function openDatabase(directory){
  raw.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
  // Fail closed when someone starts the service before applying its schema.
  raw.prepare('SELECT password_hash,onboarding_completed_at,selected_api_id,last_seen_release,role,invitation_id FROM users LIMIT 0').all();
- raw.prepare('SELECT reference_files,references_ready,api_profile_id,api_key_hash,result_files,result_count,results_ready,result_error,deleted_result_mask FROM tasks LIMIT 0').all();
+ raw.prepare('SELECT reference_files,references_ready,api_profile_id,api_key_hash,result_files,result_count,results_ready,result_error,deleted_result_mask,provider,upstream_expires_at,upstream_media,upstream_billing,next_upstream_query FROM tasks LIMIT 0').all();
+ raw.prepare('SELECT provider FROM api_profiles LIMIT 0').all();
  raw.prepare('SELECT user_id,bucket,object_key FROM canvas_file_deletions LIMIT 0').all();
  raw.prepare('SELECT canvas_layout,pinned,deleted_at,workspace FROM conversations LIMIT 0').all();
  raw.prepare('SELECT notice_revision,limit_bytes FROM account_storage LIMIT 0').all();

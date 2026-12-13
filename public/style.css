@@ -97,3 +97,6 @@
   .video-settings { padding-inline: .75rem; }
   .video-result { max-height: 55svh; }
 }
+
+.video-settings label[hidden]{display:none}
+#key-form select{width:100%;padding:.65rem .75rem;border:1px solid #d3dbcd;border-radius:.5rem;background:#f4f6f0;color:inherit;font:inherit}

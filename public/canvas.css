@@ -153,3 +153,8 @@
 .graph-picking{cursor:crosshair!important}.graph-picking .node{cursor:crosshair}
 .graph-delete-dialog .dialog-button-row{margin-top:20px}
 .graph-delete-dialog p{line-height:1.7}
+
+.graph-text-content-field{display:grid;gap:5px;font-size:14px;color:#45594d}
+.graph-text-content{width:100%;padding:8px 10px;border:1px solid #d4dfd6;border-radius:8px;background:#f6f9f5;color:#26382f;font:inherit;resize:vertical}
+.graph-provider-note{font-size:13px;color:#51645a}
+.graph-body .graph-prompt{white-space:pre-wrap}
