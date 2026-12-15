@@ -145,7 +145,11 @@ function graphNodeData(value){
   assert(typeof value.generationPrompt==='string'&&value.generationPrompt.length<=10000,'生成提示词过长。');
   data.generationPrompt=value.generationPrompt;
  }
- if(value.customWidth===true&&['image','video'].includes(value.kind))data.customWidth=true;
+ if(value.kind==='image'&&value.textContent!=null){
+  assert(typeof value.textContent==='string'&&value.textContent.length<=TEXT_NODE_CONTENT_LIMIT,'节点文字过长。');
+  data.textContent=value.textContent;
+ }
+ if(value.customWidth===true&&['image','video','text'].includes(value.kind))data.customWidth=true;
  if(value.mentions!=null){
   assert(Array.isArray(value.mentions)&&value.mentions.length<=80&&value.mentions.every(item=>typeof item?.key==='string'&&graphKey.test(item.key)&&typeof item.name==='string'&&item.name.length>0&&item.name.length<=180),'画布引用无效');
   const prompt=value.kind==='text'?value.generationPrompt||'':value.prompt;
@@ -549,7 +553,7 @@ async function accountStorageLimit(env,user) {
 }
 export const RELEASES = [{
  version:'2026.12.15.1',date:'2026-12-15',title:'文本节点支持参考图和生成参数',
- changes:['可上传本地参考图，或从画布选择图片，让 ToAPIs 文本模型结合图片和提示词生成正文。','文本节点可设置温度和最大输出 token 数，设置随画布保存。']
+ changes:['可上传本地参考图，或从画布选择图片，让 ToAPIs 文本模型结合图片和提示词生成正文。','文本节点可设置温度和最大输出 token 数，设置随画布保存。','图片生成编辑器可切换到文本模型，继续使用当前提示词和参考图。']
 },{
  version:'2026.12.13.1',date:'2026-12-13',title:'添加 ToAPIs 创作渠道',
  changes:['添加 API 时可以选择即图或 ToAPIs，模型菜单显示对应供应商。','文本节点可在画布生成编辑器中使用 GPT 6.2 Sol、Claude Haiku 5.5 或 Claude Opus 5.5，生成结果直接更新当前节点。','新增 ToAPIs 的六款图片模型与四款视频模型。']

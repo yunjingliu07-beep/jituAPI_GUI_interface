@@ -192,6 +192,41 @@ export function mountGraph(h){
   return [...new Set([...node.inputs,...(node.mentions||[]).map(ref=>ref.key)])]
    .filter(source=>source!==key&&!box(source)?.hidden&&record(source)?.kind==='image');
  }
+ function changeEditorModel(key,kind,selection){
+  if(busy.has(key)||textUploads.has(key)){
+   app.toast('请等待节点当前操作完成后再切换模型。');
+   return;
+  }
+  const node=ensure(key);
+  const [provider,id]=app.splitModel(selection);
+  const nextKind=kind==='video'?'video':provider==='toapis'&&toapisModel(id,'text')?'text':'image';
+  const updates=applyModel({...app.defaults(),...node.settings},nextKind,provider,id);
+  if(nextKind==='video'&&!app.videoInputOptions(id).includes(updates.videoInputMode))updates.videoInputMode='reference';
+  if(nextKind==='image'&&provider==='toapis')maskFiles.delete(key);
+
+  if(kind===nextKind){
+   setSettings(key,updates);
+  }else if(kind==='image'&&(!isNode(key)||node.media||node.request||node.generatedFrom)){
+   // An existing image or task remains available as a source for the new text node.
+   const inputs=node.inputs.filter(source=>['text','image'].includes(record(source)?.kind));
+   const references=inputMedia(key)?[key,...inputs.filter(source=>source!==key)]:inputs;
+   key=create('text',nextTo(key,nodeWidth),{
+    generationPrompt:node.prompt,inputs:references,mentions:node.mentions,
+    settings:{...node.settings,...updates}
+   });
+  }else{
+   const fields=nextKind==='text'
+    ?{generationPrompt:node.prompt,prompt:node.textContent||'',textContent:null}
+    :{prompt:node.generationPrompt||'',textContent:node.prompt,generationPrompt:null};
+   change(key,{
+    ...fields,kind:nextKind,title:node.title===labels[kind]?labels[nextKind]:node.title,
+    settings:{...node.settings,...updates}
+   });
+  }
+  close();
+  active=key;
+  editor(key,true);
+ }
  function editor(key,focusPrompt){
   const n=ensure(key),settings={...app.defaults(),...n.settings},video=n.kind==='video',text=n.kind==='text';
   const kind=text?'text':video?'video':'image';
@@ -398,13 +433,7 @@ export function mountGraph(h){
      current:value===settings[name],
      icon:isRatio?(value==='custom'?app.icon('ratio'):app.ratioPreview({ratio:value})):null,
      apply:()=>{
-      if(name==='sourceModel'){
-       const [nextProvider,id]=app.splitModel(value);
-       const updates=applyModel(settings,kind,nextProvider,id);
-       if(video&&!app.videoInputOptions(id).includes(updates.videoInputMode))updates.videoInputMode='reference';
-       if(nextProvider==='toapis'&&!video)maskFiles.delete(key);
-       setSettings(key,updates);close();active=key;editor(key,false);return;
-      }
+      if(name==='sourceModel'){changeEditorModel(key,kind,value);return;}
       settings[name]=value;setSettings(key,{[name]:value});update();
       if(name==='ratio')ratio.hidden=value!=='custom';
       if(name==='videoInputMode'){close();active=key;editor(key,false);}
@@ -420,7 +449,8 @@ export function mountGraph(h){
   }
   const currentModel=app.modelID(provider,modelID);
   settings.sourceModel=currentModel;
-  parameter('sourceModel','模型',[...new Set([currentModel,...app.modelChoices(kind)])],app.choiceName);
+  const models=video?app.modelChoices('video'):[...app.modelChoices('text'),...app.modelChoices('image')];
+  parameter('sourceModel','模型',[...new Set([currentModel,...models])],app.choiceName);
   const textOptions=[];
   if(text){
    const options=el('div','graph-text-options');
@@ -744,7 +774,7 @@ export function mountGraph(h){
   const prompt=[...node.inputs.filter(source=>!box(source)?.hidden).map(sourceText),node.generationPrompt].filter(Boolean).join('\n\n').trim();
   if(!prompt)throw Error('请填写提示词或连接文本节点。');
   if(textUploads.has(key))throw Error('请等待参考图上传完成。');
-  const model=node.settings?.textModel||app.defaults().textModel;
+  const {textModel:model,textTemperature:temperature,textMaxTokens:maxTokens}={...app.defaults(),...node.settings};
   const sources=textImageSources(key,node);
   if(sources.length>TEXT_IMAGE_LIMIT)throw Error(`最多可添加 ${TEXT_IMAGE_LIMIT} 张参考图。`);
   const images=sources.map(source=>{
@@ -770,9 +800,7 @@ export function mountGraph(h){
     files.push(new File([blob],imageFilename(item),{type:blob.type}));
    }
    if(!h.live(board)||board.layout[key]?.deleted)return;
-   const {text}=await app.submitGraphText({
-    model,prompt,files,temperature:node.settings?.textTemperature,maxTokens:node.settings?.textMaxTokens
-   });
+   const {text}=await app.submitGraphText({model,prompt,files,temperature,maxTokens});
    if(!h.live(board)||!board.layout[key]||board.layout[key].deleted)return;
    const entry=board.layout[key];
    entry.prompt=text;
