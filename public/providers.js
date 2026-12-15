@@ -6,10 +6,14 @@ const videoRatios = ['16:9','9:16','21:9','4:3','3:4','1:1'];
 const gptImage = {kind:'image',ratios:['auto',...standardRatios],resolutions:[1024,2048,4096],references:10,imageField:'reference_images'};
 const bananaImage = {kind:'image',ratios:bananaRatios,resolutions:[1024,2048,4096],references:14,imageField:'image_urls'};
 const video = {kind:'video',ratios:[...videoRatios,'adaptive'],resolutions:['480p','720p'],references:10,videoReferences:5,audioReferences:5};
+export const DEFAULT_TEXT_MAX_TOKENS = 2048;
+export const TEXT_NODE_CONTENT_LIMIT = 100000;
+export const TEXT_IMAGE_LIMIT = 16;
+const claudeText = {kind:'text',temperatureMax:1,tokenParameter:'max_tokens'};
 export const TOAPIS_MODELS = {
- 'gpt-6.2-sol':{kind:'text',label:'GPT 6.2 Sol'},
- 'claude-haiku-5-5':{kind:'text',label:'Claude Haiku 5.5'},
- 'claude-opus-5-5':{kind:'text',label:'Claude Opus 5.5'},
+ 'gpt-6.2-sol':{kind:'text',label:'GPT 6.2 Sol',temperatureMax:2,tokenParameter:'max_completion_tokens'},
+ 'claude-haiku-5-5':{...claudeText,label:'Claude Haiku 5.5'},
+ 'claude-opus-5-5':{...claudeText,label:'Claude Opus 5.5'},
  'gpt-image-2.6-sunburst':{...gptImage,label:'GPT Image 2.6 Sunburst'},
  'gemini-nano-banana-3':{...bananaImage,label:'Gemini Nano Banana 3',resolutions:[1024,2048,4096,8192]},
  'gpt-image-2.6-flare':{...gptImage,label:'GPT Image 2.6 Flare'},
@@ -31,7 +35,10 @@ export function toapisModels(kind) {
 export const imageResolutionValue = value => `${Number(value)/1024}K`;
 export function applyModel(settings,kind,provider,id) {
  const model=provider==='toapis'?toapisModel(id,kind):null;
- if(kind==='text')return {textModel:id};
+ if(kind==='text')return {
+  textModel:id,
+  textTemperature:settings.textTemperature>model?.temperatureMax?null:settings.textTemperature??null
+ };
  if(kind==='video'){
   return {
    videoProvider:provider,videoModel:id,

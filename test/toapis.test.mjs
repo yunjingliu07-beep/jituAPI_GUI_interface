@@ -37,13 +37,15 @@ async function setup(t,fetchUpstream){
  return {db,request,save};
 }
 
-test('ToAPIs text routes all three models through the selected Key and rejects attachments',async t=>{
+test('ToAPIs text routes all three models through the selected Key and rejects unsupported attachments',async t=>{
  const calls=[];
  const {save,request}=await setup(t,(url,opts)=>{
   assert.equal(url,toapis+'/v1/chat/completions');
   assert.equal(opts.headers.Authorization,'Bearer '+key);
   const payload=JSON.parse(opts.body);
   assert.deepEqual(payload.messages,[{role:'user',content:'改写这个提示词'}]);
+  assert.equal(payload[TOAPIS_MODELS[payload.model].tokenParameter],2048);
+  assert.equal(payload.temperature,undefined);
   calls.push(payload.model);
   return Response.json({choices:[{message:{content:'替换后的节点文本'}}]});
  });
@@ -57,6 +59,54 @@ test('ToAPIs text routes all three models through the selected Key and rejects a
  assert.equal((await request('/api/text-generate',{profileId:jitu,body:{model:calls[0],prompt:'测试'}})).status,422);
  assert.equal((await request('/api/text-generate',{profileId,body:{model:calls[0],prompt:'测试',frames:['not-allowed']}})).status,422);
  assert.deepEqual(calls,toapisModels('text'));
+});
+
+test('ToAPIs text uploads reference images, validates sampling settings and uses the model token field',async t=>{
+ const base='https://media.example.com/';
+ const calls=[];
+ const {save,request}=await setup(t,(url,opts)=>{
+  assert.equal(opts.headers.Authorization,'Bearer '+key);
+  if(url===toapis+'/v1/uploads/images'){
+   const file=opts.body.get('file');
+   assert.equal(file.type,'image/png');
+   calls.push(file.name);
+   return Response.json({success:true,data:{url:base+file.name}});
+  }
+  assert.equal(url,toapis+'/v1/chat/completions');
+  calls.push(JSON.parse(opts.body));
+  return Response.json({choices:[{message:{content:'参考图分析结果'}}]});
+ });
+ const profileId=await save('toapis');
+ const valid={model:'claude-opus-5-5',prompt:'对比这两张图',temperature:0,maxTokens:4096};
+ const body=new FormData();
+ for(const [field,value] of Object.entries(valid))body.set(field,String(value));
+ for(const name of ['one.png','two.png'])body.append('image',new File([PNG],name,{type:'image/png'}));
+ const result=await request('/api/text-generate',{profileId,body});
+ assert.equal(result.status,200);
+ assert.deepEqual(await result.json(),{text:'参考图分析结果'});
+ assert.deepEqual(calls,[
+  'one.png','two.png',
+  {model:valid.model,messages:[{role:'user',content:[
+   {type:'text',text:valid.prompt},
+   {type:'image_url',image_url:{url:base+'one.png'}},
+   {type:'image_url',image_url:{url:base+'two.png'}}
+  ]}],stream:false,max_tokens:4096,temperature:0}
+ ]);
+ for(const invalid of [{temperature:1.1},{temperature:-0.1},{maxTokens:0},{maxTokens:1.5},{maxTokens:'2048'}]){
+  const rejected=await request('/api/text-generate',{profileId,body:{...valid,...invalid}});
+  assert.equal(rejected.status,422);
+ }
+ const fake=new FormData();
+ fake.set('model',valid.model);
+ fake.set('prompt',valid.prompt);
+ fake.set('image',new File(['not an image'],'fake.png',{type:'image/png'}));
+ assert.equal((await request('/api/text-generate',{profileId,body:fake})).status,400);
+ assert.equal(calls.length,3);
+ const gpt=await request('/api/text-generate',{profileId,body:{...valid,model:'gpt-6.2-sol',temperature:1.5,maxTokens:8192}});
+ assert.equal(gpt.status,200);
+ assert.equal(calls.at(-1).max_completion_tokens,8192);
+ assert.equal(calls.at(-1).max_tokens,undefined);
+ assert.equal(calls.at(-1).temperature,1.5);
 });
 
 test('ToAPIs submits all media models and routes original task queries and downloads after a key switch',async t=>{

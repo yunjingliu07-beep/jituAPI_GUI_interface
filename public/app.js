@@ -806,11 +806,18 @@ async function submitGraphNode({id,thread,kind,prompt,settings,files,mask}){
  if(!task||['unknown','failed'].includes(task.status))throw Error(task?.error||'请核对生成任务状态。');
  return task;
 }
-async function submitGraphText(model,prompt){
+async function submitGraphText({model,prompt,temperature,maxTokens,files}){
  if(!requireUser())throw Error('请先登录。');
  if(!hasSeenGuide()){openGuide(false);throw Error('请先完成使用指南。');}
  const profileId=submissionProfile('toapis',model);
- return api('/api/text-generate',{method:'POST',profileId,body:{model,prompt}});
+ let body={model,prompt,...(temperature==null?{}:{temperature}),...(maxTokens==null?{}:{maxTokens})};
+ if(files.length){
+  const form=new FormData();
+  for(const [name,value] of Object.entries(body))form.set(name,String(value));
+  for(const file of files)form.append('image',file);
+  body=form;
+ }
+ return api('/api/text-generate',{method:'POST',profileId,body});
 }
 function preserveDeletedImages(task){
  const deletedImages=tasks.get(task.id)?.deletedImages||[];

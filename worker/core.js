@@ -1,4 +1,4 @@
-import {imageResolutionValue,toapisModel} from '../public/providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,toapisModel} from '../public/providers.js';
 const TOAPIS = 'https://api.toapis.cn';
 const UPSTREAM = 'https://www.jituapi.cn';
 const TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -137,7 +137,7 @@ const mediaPath=/^\/api\/(?:canvas\/[a-f0-9-]{36}\/[a-f0-9-]{36}|tasks\/[a-f0-9-
 function graphNodeData(value){
  const kinds=['image','text','video','audio','script','group'];
  assert(kinds.includes(value.kind)&&typeof value.title==='string'&&value.title.length<=180,'节点类型或名称无效');
- assert(typeof value.prompt==='string'&&value.prompt.length<=10000,'节点提示词过长');
+ assert(typeof value.prompt==='string'&&value.prompt.length<=(value.kind==='text'?TEXT_NODE_CONTENT_LIMIT:10000),'节点文字过长');
  const links=value.inputs||[];
  assert(Array.isArray(links)&&links.length<=80&&links.every(key=>typeof key==='string'&&graphKey.test(key)),'节点连接无效');
  const data={kind:value.kind,title:value.title,prompt:value.prompt,inputs:[...new Set(links)]};
@@ -148,9 +148,10 @@ function graphNodeData(value){
  if(value.customWidth===true&&['image','video'].includes(value.kind))data.customWidth=true;
  if(value.mentions!=null){
   assert(Array.isArray(value.mentions)&&value.mentions.length<=80&&value.mentions.every(item=>typeof item?.key==='string'&&graphKey.test(item.key)&&typeof item.name==='string'&&item.name.length>0&&item.name.length<=180),'画布引用无效');
-  const mentions=value.mentions.filter(item=>value.prompt.includes(item.name));
+  const prompt=value.kind==='text'?value.generationPrompt||'':value.prompt;
+  const mentions=value.mentions.filter(item=>prompt.includes(item.name));
   if(mentions.length)data.mentions=[...new Map(mentions.map(({key,name,start})=>{
-   const offset=Number.isInteger(start)&&start>=0&&value.prompt.startsWith(name,start)?start:null;
+   const offset=Number.isInteger(start)&&start>=0&&prompt.startsWith(name,start)?start:null;
    return [JSON.stringify([key,name,offset]),offset==null?{key,name}:{key,name,start:offset}];
   })).values()];
  }
@@ -547,6 +548,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.15.1',date:'2026-12-15',title:'文本节点支持参考图和生成参数',
+ changes:['可上传本地参考图，或从画布选择图片，让 ToAPIs 文本模型结合图片和提示词生成正文。','文本节点可设置温度和最大输出 token 数，设置随画布保存。']
+},{
  version:'2026.12.13.1',date:'2026-12-13',title:'添加 ToAPIs 创作渠道',
  changes:['添加 API 时可以选择即图或 ToAPIs，模型菜单显示对应供应商。','文本节点可在画布生成编辑器中使用 GPT 6.2 Sol、Claude Haiku 5.5 或 Claude Opus 5.5，生成结果直接更新当前节点。','新增 ToAPIs 的六款图片模型与四款视频模型。']
 },{
@@ -782,6 +786,14 @@ function cleanSettings(raw) {
   for(const key of ['ratio','customRatioWidth','customRatioHeight','resolution','model','count','mode','videoModel','videoRatio','videoSeconds','imageProvider','videoProvider','videoResolution','videoInputMode','textModel']) {
     if(raw[key]!=null){assert(['string','number'].includes(typeof raw[key])&&String(raw[key]).length<=150,'创作设置格式不正确。');settings[key]=raw[key];}
   }
+  if(raw.textTemperature!=null){
+   assert(Number.isFinite(raw.textTemperature)&&raw.textTemperature>=0&&raw.textTemperature<=2,'温度须在 0–2 之间。');
+   settings.textTemperature=raw.textTemperature;
+  }
+  if(raw.textMaxTokens!=null){
+   assert(Number.isSafeInteger(raw.textMaxTokens)&&raw.textMaxTokens>0,'最大输出 token 数须为正整数。');
+   settings.textMaxTokens=raw.textMaxTokens;
+  }
   return JSON.stringify(settings);
 }
 async function checkConversationTarget(env,user,workspace,id){
@@ -945,26 +957,56 @@ async function toapisJSON(response){
  }
  return data;
 }
+async function readCanvasTextInput(req){
+ const contentType=req.headers.get('content-type')||'';
+ if(!contentType.startsWith('multipart/form-data'))return {input:await bodyJSON(req,65536),files:[]};
+ assert(Number(req.headers.get('content-length')||0)<=LIMIT,'参考图合计不能超过 50 MiB。',413);
+ let form;
+ try{
+  form=await new Response(limitedBody(req.body,LIMIT),{headers:{'Content-Type':contentType}}).formData();
+ }catch(error){
+  if(error instanceof AppError)throw error;
+  throw new AppError('参考图没有上传完整，请重新选择。');
+ }
+ const input=Object.fromEntries([...form].filter(([name])=>name!=='image'));
+ for(const field of ['temperature','maxTokens']){
+  if(typeof input[field]==='string'&&input[field].trim())input[field]=Number(input[field]);
+ }
+ return {input,files:form.getAll('image')};
+}
 async function generateCanvasText(req,env,user){
  const {key,provider}=await requestKey(req,env,user);
  assert(provider==='toapis','生成文本需要使用 ToAPIs 密钥。',422);
- const input=await bodyJSON(req,65536);
- assert(toapisModel(input.model,'text'),'请选择支持的 ToAPIs 文本模型。',422);
+ const {input,files}=await readCanvasTextInput(req);
+ const model=toapisModel(input?.model,'text');
+ assert(model,'请选择支持的 ToAPIs 文本模型。',422);
+ assert(Object.keys(input).every(field=>['model','prompt','temperature','maxTokens'].includes(field)),'文本生成只接受文字提示词和图片参考。',422);
  assert(typeof input.prompt==='string'&&input.prompt.trim()&&input.prompt.length<=10000,'请输入 1 至 10000 个字符的文字提示词。',422);
- assert(Object.keys(input).every(field=>['model','prompt'].includes(field)),'文本生成只接受文字提示词。',422);
+ const {temperature,maxTokens=DEFAULT_TEXT_MAX_TOKENS}=input;
+ assert(temperature===undefined||Number.isFinite(temperature)&&temperature>=0&&temperature<=model.temperatureMax,
+  `当前模型的温度须在 0–${model.temperatureMax} 之间。`,422);
+ assert(Number.isSafeInteger(maxTokens)&&maxTokens>0,'最大输出 token 数须为正整数。',422);
+ assert(files.length<=TEXT_IMAGE_LIMIT,`最多可添加 ${TEXT_IMAGE_LIMIT} 张参考图。`,422);
+ for(const file of files)await checkFile(file);
  await rate(env.DB,'node-assist:'+user.id,15,60);
+ const prompt=input.prompt.trim();
+ let messageContent=prompt;
+ if(files.length){
+  const {image}=await uploadToapisReferences(key,{referenceInputs:files.map(file=>({file,kind:'image'}))});
+  messageContent=[{type:'text',text:prompt},...image.map(url=>({type:'image_url',image_url:{url}}))];
+ }
  const response=await toapisFetch('/v1/chat/completions',key,{
   method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({
-   model:input.model,messages:[{role:'user',content:input.prompt.trim()}],stream:false,
-   [input.model.startsWith('claude-')?'max_tokens':'max_completion_tokens']:2048
+   model:input.model,messages:[{role:'user',content:messageContent}],stream:false,
+   [model.tokenParameter]:maxTokens,...(temperature===undefined?{}:{temperature})
   })
  });
  const data=await toapisJSON(response);
  const content=data?.choices?.[0]?.message?.content;
  const text=typeof content==='string'?content:Array.isArray(content)?content.filter(part=>part?.type==='text').map(part=>part.text||'').join(''):'';
  assert(text.trim(),'ToAPIs 没有返回可展示的文本。',502);
- assert(text.length<=10000,'生成文本超过节点容量，请缩短生成要求后重试。',422);
+ assert(text.length<=TEXT_NODE_CONTENT_LIMIT,'生成文本超过节点容量，请减小最大输出 token 数后重试。',422);
  return json({text});
 }
 const TOAPIS_UNCONFIRMED='ToAPIs 尚未确认这次提交。请查询原任务或在 ToAPIs 控制台核对，避免重复扣费。';
