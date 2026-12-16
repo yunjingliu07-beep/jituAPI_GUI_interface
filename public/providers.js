@@ -1,4 +1,6 @@
 export const PROVIDER_NAMES = {jitu:'即图',toapis:'ToAPIs'};
+export const JITU_IMAGE_MODELS = ['gpt-image-2.5-flare','gpt-image-2.6','gpt-image-2.6-flare','gpt-image-2.6-sunburst','gpt-image-1k-2k-4k-th','gpt-image-2.5-sunburst','gpt-image-2','gpt-image-2.5'];
+export const JITU_VIDEO_MODELS = ['muse-video','muse-video-cdn'];
 const standardRatios = ['1:1','3:2','2:3','4:3','3:4','5:4','4:5','16:9','9:16','21:9'];
 const bananaRatios = ['auto',...standardRatios,'1:4','4:1','1:8','8:1'];
 const seedreamRatios = ['1:1','4:3','3:4','16:9','9:16','3:2','2:3','21:9'];

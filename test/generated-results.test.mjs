@@ -4,7 +4,7 @@ import {createHandler,sha,storageUsage,syncPendingResults} from '../worker/core.
 import {localDB} from '../scripts/d1-local.mjs';
 import {mockBucket,mockUpstream,PNG} from './fixtures.mjs';
 const origin='https://studio.example',key='sk-jitu-result-only-test';
-const input={mode:'text',prompt:'saved cat',model:'model',n:1,size:'1024x1024'};
+const input={mode:'text',prompt:'saved cat',model:'gpt-image-2.5-flare',n:1,size:'1024x1024'};
 async function setup(){
  const db=localDB(),bucket=mockBucket(),env={DB:db,BUCKET:mockBucket(),RESULTS_BUCKET:bucket,API_VAULT_KEY:'a'.repeat(64)},handler=createHandler({}),userId=crypto.randomUUID(),token='c'.repeat(64);
  db.raw.prepare('INSERT INTO users(id,email,created_at) VALUES(?,?,?)').run(userId,'results@example.com',Math.floor(Date.now()/1000));

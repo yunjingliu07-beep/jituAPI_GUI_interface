@@ -197,35 +197,20 @@ export function mountGraph(h){
    app.toast('请等待节点当前操作完成后再切换模型。');
    return;
   }
-  const node=ensure(key);
+  if(!app.modelChoices(kind).includes(selection))return;
   const [provider,id]=app.splitModel(selection);
-  const nextKind=kind==='video'?'video':provider==='toapis'&&toapisModel(id,'text')?'text':'image';
-  const updates=applyModel({...app.defaults(),...node.settings},nextKind,provider,id);
-  if(nextKind==='video'&&!app.videoInputOptions(id).includes(updates.videoInputMode))updates.videoInputMode='reference';
-  if(nextKind==='image'&&provider==='toapis')maskFiles.delete(key);
-
-  if(kind===nextKind){
-   setSettings(key,updates);
-  }else if(kind==='image'&&(!isNode(key)||node.media||node.request||node.generatedFrom)){
-   // An existing image or task remains available as a source for the new text node.
-   const inputs=node.inputs.filter(source=>['text','image'].includes(record(source)?.kind));
-   const references=inputMedia(key)?[key,...inputs.filter(source=>source!==key)]:inputs;
-   key=create('text',nextTo(key,nodeWidth),{
-    generationPrompt:node.prompt,inputs:references,mentions:node.mentions,
-    settings:{...node.settings,...updates}
-   });
-  }else{
-   const fields=nextKind==='text'
-    ?{generationPrompt:node.prompt,prompt:node.textContent||'',textContent:null}
-    :{prompt:node.generationPrompt||'',textContent:node.prompt,generationPrompt:null};
-   change(key,{
-    ...fields,kind:nextKind,title:node.title===labels[kind]?labels[nextKind]:node.title,
-    settings:{...node.settings,...updates}
-   });
-  }
+  const updates=applyModel({...app.defaults(),...ensure(key).settings},kind,provider,id);
+  if(kind==='video'&&!app.videoInputOptions(id).includes(updates.videoInputMode))updates.videoInputMode='reference';
+  if(kind==='image'&&provider==='toapis')maskFiles.delete(key);
+  setSettings(key,updates);
   close();
   active=key;
   editor(key,true);
+ }
+ function nodeModel(kind,settings){
+  if(kind==='text')return app.modelID('toapis',settings.textModel);
+  if(kind==='video')return app.modelID(settings.videoProvider,settings.videoModel);
+  return app.modelID(settings.imageProvider,settings.model);
  }
  function editor(key,focusPrompt){
   const n=ensure(key),settings={...app.defaults(),...n.settings},video=n.kind==='video',text=n.kind==='text';
@@ -447,10 +432,9 @@ export function mountGraph(h){
    function update(){value.textContent=name==='ratio'&&settings.ratio==='custom'?`${settings.customRatioWidth}:${settings.customRatioHeight}`:labelFor(settings[name]);toggle.setAttribute('aria-label',label+' '+value.textContent);}
    update();controls.append(toggle);return update;
   }
-  const currentModel=app.modelID(provider,modelID);
-  settings.sourceModel=currentModel;
-  const models=video?app.modelChoices('video'):[...app.modelChoices('text'),...app.modelChoices('image')];
-  parameter('sourceModel','模型',[...new Set([currentModel,...models])],app.choiceName);
+  const currentModel=nodeModel(kind,settings),models=app.modelChoices(kind);
+  settings.sourceModel=models.includes(currentModel)?currentModel:null;
+  parameter('sourceModel','模型',models,value=>value?app.choiceName(value):'请选择模型');
   const textOptions=[];
   if(text){
    const options=el('div','graph-text-options');
@@ -811,6 +795,8 @@ export function mountGraph(h){
  }
  async function runNode(key,produced){
   const board=b(),n=record(key);if(!n||busy.has(key))throw Error('此节点已有任务。');
+  const selection=nodeModel(n.kind,{...app.defaults(),...n.settings});
+  if(!app.modelChoices(n.kind).includes(selection))throw Error('请选择此节点支持的'+labels[n.kind]+'模型。');
   if(n.kind==='text')return await runTextNode(board,key,n);
   if(!app.requireKey())throw Error('请连接 API 后继续。');
   if(!n.prompt.trim()&&!n.inputs.some(sourceText))throw Error('请填写提示词或连接文本节点。');

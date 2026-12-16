@@ -1,11 +1,10 @@
-import {DEFAULT_TEXT_MAX_TOKENS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,toapisModel} from '../public/providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,JITU_IMAGE_MODELS,JITU_VIDEO_MODELS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,toapisModel} from '../public/providers.js';
 const TOAPIS = 'https://api.toapis.cn';
 const UPSTREAM = 'https://www.jituapi.cn';
 const TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const LIMIT = 50 * 1024 * 1024;
 const RESULT_IMAGE_LIMIT = 64 * 1024 * 1024;
 const VIDEO_REFERENCE_LIMIT = 5_000_000;
-const VIDEO_MODELS = new Set(['muse-video','muse-video-cdn']);
 const VIDEO_RATIO = new Set(['16:9','9:16']);
 const VIDEO_STATUSES = {queued:'queued',pending:'queued',running:'running',processing:'running',in_progress:'running',completed:'succeeded',succeeded:'succeeded',failed:'failed',cancelled:'failed',canceled:'failed',expired:'expired',unknown:'unknown'};
 const VIDEO_UNKNOWN = '即图尚未确认这次视频提交，费用可能仍处于预占状态。请在即图控制台核对，避免重复提交。';
@@ -552,6 +551,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.16.1',date:'2026-12-16',title:'按节点类型选择生成模型',
+ changes:['文本、图片和视频节点只显示和调用对应类型的模型。切换模型时保留原节点类型。']
+},{
  version:'2026.12.15.1',date:'2026-12-15',title:'文本节点支持参考图和生成参数',
  changes:['可上传本地参考图，或从画布选择图片，让 ToAPIs 文本模型结合图片和提示词生成正文。','文本节点可设置温度和最大输出 token 数，设置随画布保存。','图片生成编辑器可切换到文本模型，继续使用当前提示词和参考图。']
 },{
@@ -902,7 +904,7 @@ async function readVideoInput(req) {
   input=Object.fromEntries(form);
   try{input.uiSettings=JSON.parse(input.uiSettings||'null');}catch{throw new AppError('创作设置无法读取。');}
  }else input=await bodyJSON(req,65_536);
- assert(input&&typeof input==='object'&&VIDEO_MODELS.has(input.model),'请选择支持的视频模型。');
+ assert(input&&typeof input==='object'&&JITU_VIDEO_MODELS.includes(input.model),'请选择支持的视频模型。');
  assert(typeof input.prompt==='string'&&input.prompt.trim()&&input.prompt.length<=10000,'请描述你想生成的视频，最多 10000 个字符。');
  assert(typeof input.seconds==='string'&&/^(?:[4-9]|10)$/.test(input.seconds),'视频时长须为 4–10 秒的整数。');
  const ratio=input.aspect_ratio??'16:9';
@@ -1168,6 +1170,7 @@ async function createTask(req,env,user,workspace,video=false) {
   const fingerprint=await sha(JSON.stringify([p.mode,p.model,p.prompt,p.n,p.size,fingerprints,keyHash,...(conversationId?[conversationId]:[])]));
   const existing=await one(env.DB,'SELECT * FROM tasks WHERE user_id=? AND idempotency_key=?',user.id,idem);
   if(existing){await visibleTask(env,user,existing.id,workspace);assert(existing.fingerprint===fingerprint,'恢复原提交时，请保持原来的文字、参数和图片不变。',409);if(reusable(existing))return json({task:publicTask(existing)});}
+  if(workspace==='canvas'&&!isToapis&&!video)assert(JITU_IMAGE_MODELS.includes(p.model),'请选择此节点支持的图片模型。',422);
   await rate(env.DB,`generate:${user.id}`,20,60);
   let task;
   await withStorageLock(env,user,async check=>{

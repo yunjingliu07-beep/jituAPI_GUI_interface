@@ -61,6 +61,34 @@ test('ToAPIs text routes all three models through the selected Key and rejects u
  assert.deepEqual(calls,toapisModels('text'));
 });
 
+test('canvas generation rejects models from other node types before calling a provider',async t=>{
+ let upstreamCalls=0;
+ const {db,save,request}=await setup(t,()=>{
+  upstreamCalls++;
+  throw Error('Unexpected upstream call');
+ });
+ const jitu=await save('jitu'),profileId=await save('toapis');
+ const image={mode:'text',prompt:'画一只猫',n:1,size:'1024x1024'};
+ const video={prompt:'拍一只猫',seconds:'4',aspect_ratio:'16:9'};
+ const text={prompt:'描述一只猫'};
+ const mark=crypto.randomUUID();
+ for(const model of ['gpt-6.2-sol','muse-video','not-in-catalog']){
+  assert.equal((await request('/api/tasks',{profileId:jitu,mark,body:{...image,model}})).status,422);
+ }
+ for(const [path,body,otherKinds] of [
+  ['/api/tasks',image,['text','video']],
+  ['/api/tasks/videos',video,['text','image']],
+  ['/api/text-generate',text,['image','video']]
+ ]){
+  for(const model of otherKinds.flatMap(toapisModels)){
+   const response=await request(path,{profileId,mark,body:{...body,model}});
+   assert.equal(response.status,path==='/api/text-generate'?422:400,`${path} accepted ${model}`);
+  }
+ }
+ assert.equal(upstreamCalls,0);
+ assert.equal(db.raw.prepare('SELECT COUNT(*) AS count FROM tasks').get().count,0);
+});
+
 test('ToAPIs text uploads reference images, validates sampling settings and uses the model token field',async t=>{
  const base='https://media.example.com/';
  const calls=[];

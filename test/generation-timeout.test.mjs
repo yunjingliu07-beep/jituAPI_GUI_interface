@@ -16,7 +16,7 @@ async function setup(db=localDB(),email='timeout@example.com'){
  const req=(path,body,idem=crypto.randomUUID())=>handler.fetch(new Request(origin+path,{method:body?'POST':'GET',headers:{origin,cookie:`__Host-jitu=${token}`,'x-jitu-key':'sk-jitu-test-only-key','idempotency-key':idem,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}),env,{});
  return {db,env,userId,req};
 }
-const input={mode:'text',prompt:'a cat',model:'model',size:'1024x1024',n:1};
+const input={mode:'text',prompt:'a cat',model:'gpt-image-2.5-flare',size:'1024x1024',n:1};
 test('20-minute deadline ends old queued, running, unknown and submitting tasks; completed tasks stay complete',async t=>{
  t.mock.timers.enable({apis:['Date'],now:1800000000000});
  const a=await setup(),mock=mockUpstream();

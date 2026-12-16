@@ -65,7 +65,7 @@ test('legacy conversations are also cleaned and interrupted file deletion retain
 test('over-quota uploads are checked before paid upstream calls and ongoing work is preserved',async()=>{
  const mock=mockUpstream(),a=await setup();try{
   const busy=await seed(a,{created:Math.floor(Date.now()/1000),status:'running',size:999990000});await exactUsage(a,busy.task,USER_STORAGE_LIMIT-1000);
-  const f=new FormData();for(const [k,v]of Object.entries({mode:'edit',model:'model',prompt:'new task',size:'1024x1024',n:1}))f.set(k,String(v));f.set('image',new File([PNG],'new.png',{type:'image/png'}));
+  const f=new FormData();for(const [k,v]of Object.entries({mode:'edit',model:'gpt-image-2.5-flare',prompt:'new task',size:'1024x1024',n:1}))f.set(k,String(v));f.set('image',new File([PNG],'new.png',{type:'image/png'}));
   const r=await a.req('/api/tasks',f,{headers:{'x-jitu-key':'sk-jitu-test-only-key','idempotency-key':crypto.randomUUID()}});assert.equal(r.status,507);assert.equal(mock.calls.length,0);assert(a.bucket.objects.has(busy.key));assert(a.db.raw.prepare('SELECT id FROM tasks WHERE id=?').get(busy.task));
  }finally{mock.restore();a.close();}
 });
@@ -74,7 +74,7 @@ test('preflight reserves uploaded originals and concurrent handlers cannot bypas
   const old=await seed(a,{size:999990000});await exactUsage(a,old.task,USER_STORAGE_LIMIT-1000);
   let release,started;const entered=new Promise(resolve=>started=resolve);const originalPut=a.bucket.put;
   a.bucket.put=async(...args)=>{started();await new Promise(resolve=>release=resolve);return originalPut(...args);};
-  const form=()=>{const f=new FormData();for(const [k,v]of Object.entries({mode:'edit',model:'model',prompt:'new task',size:'1024x1024',n:1}))f.set(k,String(v));f.set('image',new File([PNG],'new.png',{type:'image/png'}));return f;};
+  const form=()=>{const f=new FormData();for(const [k,v]of Object.entries({mode:'edit',model:'gpt-image-2.5-flare',prompt:'new task',size:'1024x1024',n:1}))f.set(k,String(v));f.set('image',new File([PNG],'new.png',{type:'image/png'}));return f;};
   const headers={'x-jitu-key':'sk-jitu-test-only-key','idempotency-key':crypto.randomUUID()};const first=a.req('/api/tasks',form(),{headers});await entered;
   const second=await a.req('/api/tasks',form(),{headers:{...headers,'idempotency-key':crypto.randomUUID()}});assert.equal(second.status,429);
   release();assert.equal((await first).status,202);assert.equal(mock.jobs.size,1);assert(!a.bucket.objects.has(old.key));assert((await storageUsage(a.env,a.userId)).bytes<=USER_STORAGE_LIMIT);
@@ -85,7 +85,7 @@ test('partial uploads remain accounted for until their manifests can be physical
   let calls=0;const put=a.bucket.put;
   a.bucket.put=async(...args)=>{if(++calls===2)throw new Error('disk full');return put(...args);};
   a.bucket.delete=async()=>{throw new Error('delete unavailable');};
-  const f=new FormData();for(const [k,v]of Object.entries({mode:'edit',model:'model',prompt:'new task',size:'1024x1024',n:1}))f.set(k,String(v));for(let i=0;i<2;i++)f.append('image',new File([PNG],'new.png',{type:'image/png'}));
+  const f=new FormData();for(const [k,v]of Object.entries({mode:'edit',model:'gpt-image-2.5-flare',prompt:'new task',size:'1024x1024',n:1}))f.set(k,String(v));for(let i=0;i<2;i++)f.append('image',new File([PNG],'new.png',{type:'image/png'}));
   const r=await a.req('/api/tasks',f,{headers:{'x-jitu-key':'sk-jitu-test-only-key','idempotency-key':crypto.randomUUID()}});assert.equal(r.status,503);assert.equal(mock.calls.length,0);assert.equal(a.bucket.objects.size,1);
   const row=a.db.raw.prepare('SELECT * FROM tasks').get();assert.equal(row.references_ready,0);assert.equal(JSON.parse(row.reference_files).length,2);assert((await storageUsage(a.env,a.userId)).bytes>=2*PNG.length);
   assert.equal((await a.req(`/api/tasks/${row.id}/references/0`)).status,503);
@@ -112,7 +112,7 @@ test('stale acknowledgements cannot hide a newer cleanup event; expired leases c
 test('a new task that fits exactly does not delete any old conversation',async()=>{
  const mock=mockUpstream(),a=await setup();try{
   const old=await seed(a,{size:900000000});
-  const params={mode:'text',model:'model',prompt:'new task',size:'1024x1024',n:1};
+  const params={mode:'text',model:'gpt-image-2.5-flare',prompt:'new task',size:'1024x1024',n:1};
   const taskBytes=4096+Buffer.byteLength(params.model+params.prompt+params.size),chatBytes=512+Buffer.byteLength(params.prompt);
   await exactUsage(a,old.task,USER_STORAGE_LIMIT-taskBytes-chatBytes);
   const r=await a.req('/api/tasks',params,{headers:{'x-jitu-key':'sk-jitu-test-only-key','idempotency-key':crypto.randomUUID()}});
