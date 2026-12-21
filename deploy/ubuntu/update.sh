@@ -59,4 +59,17 @@ echo '[5/5] Checking service health.'
 curl --fail --silent --show-error --connect-timeout 3 --max-time 10 --retry 5 --retry-connrefused --retry-delay 1 -H "Host: $domain" http://127.0.0.1:3000/healthz
 recover_on_exit=false
 echo
+# Rotate only this updater's snapshots, under the existing lock. Never follow
+# symlinks or remove migration archives, manual copies or the current backup.
+stage='rotating update backups'
+[[ -s "$backup/data/studio.sqlite" && -s "$backup/config/server.env" && -s "$backup/code-commit" ]] ||
+    { echo "Incomplete backup; keeping previous backups." >&2; exit 1; }
+for old in /var/backups/image-meow-update-????????; do
+    [[ "$old" != "$backup" && -d "$old" && ! -L "$old" ]] || continue
+    [[ ${old##*/} =~ ^image-meow-update-[a-zA-Z0-9]{8}$ ]] || continue
+    [[ -f "$old/code-commit" && -d "$old/data" && -d "$old/config" ]] || continue
+    if mountpoint -q "$old" || ! rm -rf --one-file-system -- "$old"; then
+        echo "Warning: could not remove previous backup $old" >&2
+    fi
+done
 echo "Updated successfully. Backup: $backup"
