@@ -1,4 +1,8 @@
-# image meow 域名配置
+# 腾讯云生产环境
+
+当前部署以[腾讯云维护说明](tencent.md)为准。以下为香港部署历史记录，请勿在腾讯云执行旧站切换、清空数据或导入账号步骤。
+
+## image meow 域名配置
 
 香港部署的正式域名为 **`https://imagemeow.top/`**。`imagemeow.yoband.cn` 是腾讯云旧站地址。对外切换以[上线验收](production-migration.md#上线验收)为准。
 

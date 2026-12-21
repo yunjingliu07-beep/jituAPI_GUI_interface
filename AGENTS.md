@@ -1,23 +1,8 @@
 # Project maintenance
 
-The Hong Kong deployment uses Ubuntu 24.04 and the canonical hostname
-`imagemeow.top`. The previous Tencent Cloud hostname is `imagemeow.yoband.cn`.
-Check the live state against the [migration acceptance steps](docs/production-migration.md#上线验收).
-The migration uses a fresh installation and imports only account ID, email,
-password hash, creation time, and role. See [domain configuration](docs/custom-domain.md)
-and [deployment](docs/ubuntu-deployment.md).
-
-- The user may start a change from the Sites project. Read its source and check
-  GitHub `main` before editing or pushing.
-- GitHub `yunjingliu07-beep/jituAPI_GUI_interface` is the authoritative repository.
-  The Hong Kong server uses the GitHub HTTPS or SSH URL as its `origin`, and the
-  user pulls `main` manually. Gitee was the previous Tencent server's mirror.
-- Share the GitHub commit SHA after publishing. Use the full diff between the
-  server's existing commit and GitHub `main` to choose an update procedure.
-  Pull-only updates apply when all pending changes are documentation.
-- Sites project `appgprj_6ad3602eac1c8191beccd3a66e796b09` is a paused source mirror.
-  DNS, TLS, and the Hong Kong server's running revision are checked independently
-  of repository and Sites publication status.
+Tencent Cloud Guangzhou is the production deployment target. Use https://imagemeow.yoband.cn/ with /chat and /canvas on the same origin. Preserve the existing database, configuration and media. The Hong Kong migration is historical.
+Check Sites source and GitHub main before editing. GitHub yunjingliu07-beep/jituAPI_GUI_interface is authoritative. Tencent production uses https://gitee.com/Texas0601Blaze/jituAPI_GUI_interface.git as origin, a one-way mirror. Verify the intended commit before deployment. Never push to Gitee. Report the GitHub SHA and any mirror verification gap.
+The Sites project appgprj_6ad3602eac1c8191beccd3a66e796b09 is a paused source mirror.
 - Keep the full tracked source tree in Sites and GitHub
   `yunjingliu07-beep/jituAPI_GUI_interface` synchronized after each change. Preserve
   both repositories' history; do not force-push to reconcile them.

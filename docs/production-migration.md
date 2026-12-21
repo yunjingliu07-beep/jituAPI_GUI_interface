@@ -1,4 +1,8 @@
-# 从腾讯云广州迁往香港服务器
+# 腾讯云生产环境
+
+当前部署以[腾讯云维护说明](tencent.md)为准。以下为香港部署历史记录，请勿在腾讯云执行旧站切换、清空数据或导入账号步骤。
+
+## 从腾讯云广州迁往香港服务器
 
 本次切换把正式域名恢复为 **`https://imagemeow.top/`**。香港服务器使用 Ubuntu 24.04、Node.js 24、Nginx、systemd 和本机 SQLite，源码直接从 GitHub 主仓库拉取。旧腾讯云站点是 `https://imagemeow.yoband.cn/`。
 
