@@ -551,6 +551,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.21.1',date:'2026-12-21',title:'从首页选择创作方式',
+ changes:['首页可直接选择对话生图或无限画布。在工作区顶部点击「切换工作区」即可返回首页。']
+},{
  version:'2026.12.16.1',date:'2026-12-16',title:'按节点类型选择生成模型',
  changes:['文本、图片和视频节点只显示和调用对应类型的模型。切换模型时保留原节点类型。']
 },{
@@ -1594,7 +1597,7 @@ function workspacePage(url,assets) {
  const modeByOrigin=workspaceForOrigin(url.origin);
  const paths={'/workspaces':'home','/workspaces.html':'home','/chat':'chat','/canvas':'canvas'};
  const pathMode=Object.hasOwn(paths,url.pathname)?paths[url.pathname]:null;
- const mode=pathMode||(['/', '/index.html'].includes(url.pathname)?modeByOrigin||'canvas':null);
+ const mode=pathMode||(['/', '/index.html'].includes(url.pathname)?modeByOrigin||'home':null);
  if(!mode)return null;
  if(modeByOrigin&&modeByOrigin!==mode){
   return new Response(null,{status:302,headers:{Location:WORKSPACE_ORIGINS[mode]+'/'+url.search,'Cache-Control':'no-store'}});
@@ -1602,10 +1605,10 @@ function workspacePage(url,assets) {
 
  const asset=assets[mode==='home'?'/workspaces.html':'/index.html'];
  if(!asset)return null;
- const links=modeByOrigin?WORKSPACE_ORIGINS:{home:'/workspaces',chat:'/chat',canvas:'/canvas'};
+ const links=modeByOrigin?WORKSPACE_ORIGINS:{home:'/',chat:'/chat',canvas:'/canvas'};
  const fields={
   'home-url':links.home,'chat-url':links.chat,'canvas-url':links.canvas,
-  'canonical-url':WORKSPACE_ORIGINS[mode]+'/',mode,
+  'canonical-url':modeByOrigin?WORKSPACE_ORIGINS[mode]+'/':new URL(links[mode],url.origin).href,mode,
   'workspace-title':mode==='chat'?'对话生图':'无限画布',
   'workspace-item':mode==='chat'?'会话':'画布',
   'composer-hidden':mode==='canvas'?' hidden':''

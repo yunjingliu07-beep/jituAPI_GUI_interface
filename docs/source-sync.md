@@ -1,4 +1,8 @@
-# GitHub、Sites 与香港服务器的维护流程
+# 腾讯云生产环境
+
+当前部署以[腾讯云维护说明](tencent.md)为准。以下为香港部署历史记录，请勿在腾讯云执行旧站切换、清空数据或导入账号步骤。
+
+## GitHub、Sites 与香港服务器的维护流程
 
 香港服务器的正式域名为 `https://imagemeow.top`。香港机的 `/opt/image-meow` 直接从 GitHub 主仓库拉取。切换期间的现网状态见[生产迁移记录](production-migration.md)。
 

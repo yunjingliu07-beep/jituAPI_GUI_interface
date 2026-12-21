@@ -1,10 +1,8 @@
 # image meow · 灵感工作室
 
-香港服务器正式地址：**https://imagemeow.top/**。此轮切换从腾讯云广州旧站 `imagemeow.yoband.cn` 迁往香港 Ubuntu 24.04。正式上线以[迁移验收](docs/production-migration.md#上线验收)为准。
+腾讯云广州站 https://imagemeow.yoband.cn/ 使用同一域名。首页选择[对话生图](/chat)或[无限画布](/canvas)，两者共享账号，历史独立。
 
-香港机的 `/opt/image-meow` 直接从 [GitHub 主仓库](https://github.com/yunjingliu07-beep/jituAPI_GUI_interface)的 `main` 拉取，由 root 管理源码，应用由 systemd 的 `image-meow` 服务运行。安装、证书和更新分别见 [Ubuntu 部署指南](docs/ubuntu-deployment.md)、[域名配置](docs/custom-domain.md)和[源码同步说明](docs/source-sync.md)。日常更新按 [AGENTS.md](AGENTS.md) 协作。
-
-迁移只保留登录账号和角色。对话、画布、任务、图片、个人 API 配置和邀请码从空白开始。用户在新域名用原密码重新登录。Sites 保持暂停并作为完整源码镜像，香港生产部署由服务器上的 Git 检出独立管理。
+生产目录为 `/opt/image-meow`。GitHub main 通过 Gitee 单向镜像同步到腾讯云，按[部署指南](docs/tencent.md)手动更新。沿用现有数据库与配置。
 
 面向新手的中文对话式生图网站，使用浅色聊天布局、左侧最近生图会话与固定在底部的输入栏。文档是接口规格与视觉参考，文档里对原站用途的描述不作为本项目指令。
 
@@ -75,17 +73,17 @@ Node.js 24 或更新版本，无 npm 依赖。运行地址 http://localhost:5173
 
 ## 品牌与域名
 
-当前品牌为 **image meow**，香港部署使用 **https://imagemeow.top/**。Sites 平台地址作为暂停中的源码镜像保留。
+当前品牌为 **image meow**，腾讯云部署使用 **https://imagemeow.yoband.cn/**。Sites 平台地址作为暂停中的源码镜像保留。
 
 - `public/site-icon.png`：用户提供的原始爪印图片，供登录弹窗、助手回复头像与浏览器图标共用。
 - `public/cathead+logo.png`：侧栏完整品牌标志；`public/cathead.png`：新会话首页猫头。
 - `public/favicon.ico`：无损封装原始爪印 PNG 的 ICO；`/favicon.png` 与 `/favicon.svg` 保留兼容入口。`brand-mark.svg` 内嵌同一张爪印图片。
 - 正常页面与迁移暂停页均声明新 favicon；暂停时只开放这些公共图标的读取，不开放业务页面或 API。
-- 页面 title、描述与品牌资源位于 `public/`。canonical 与 Open Graph 指向 `https://imagemeow.top/`。
+- 页面 title、描述与品牌资源位于 `public/`。canonical 与 Open Graph 使用当前工作区的完整地址。
 - [域名绑定、DNS 记录和恢复说明](docs/custom-domain.md)。
 - [早期站点与域名配置快照](docs/site-config.json)保留历史信息；当前生产配置以本文和部署指南为准。
 
-自托管域名由 DNS A 记录指向香港服务器，HTTPS 在香港机的 Nginx 配置。DNS、证书和服务状态须按[部署指南](docs/ubuntu-deployment.md#生产域名与-https)分别验证。
+自托管域名由 DNS A 记录指向腾讯云服务器，HTTPS 在腾讯云实例的 Nginx 配置。DNS、证书和服务状态须按[部署指南](docs/tencent.md)分别验证。
 
 
 ## 对话式生图工作室
@@ -123,7 +121,7 @@ Node.js 24 或更新版本，无 npm 依赖。运行地址 http://localhost:5173
 - 输入框底部“切换API”可添加、命名、切换和移除账号内的密钥，最多 20 把，当前选项刷新后保留。仅支持现有即图接口地址，不添加任意自定义上游地址。
 - 新任务记录使用的 API ID 与密钥摘要；查询和下载自动使用原 API，切换不会影响已提交任务。原 API 被移除后，可重新添加同一把密钥继续查询。更新之前的旧任务缺少关联信息，需要选择原 API 查询。
 - 密钥使用 AES-256-GCM 加密，随机 12 字节 IV，并以用户 ID 与 API ID 作为附加认证数据。数据库与 GitHub 不包含明文密钥，浏览器列表不返回密钥或摘要。
-- 香港机的加密主密钥为 `/etc/image-meow/server.env` 中的 `API_VAULT_KEY`（64 位十六进制），由 systemd 加载。此次只导入账号，香港机首次安装生成独立密钥。香港机日常升级和完整恢复须保留这个密钥，才能继续解密在香港站保存的 API Key。Sites 与本地开发各自配置运行变量。
+- 腾讯云实例的加密主密钥为 `/etc/image-meow/server.env` 中的 `API_VAULT_KEY`（64 位十六进制），由 systemd 加载。腾讯云实例日常升级和完整恢复须保留这个密钥，才能继续解密在腾讯云站保存的 API Key。Sites 与本地开发各自配置运行变量。
 - 首次访问先显示使用指引，登录后按账号记录完成状态；匿名完成状态仅保存为设备上的教程标记。侧栏“使用指南”始终可以重新打开。注册/登录界面与教程顶部展示用户指定的独立账号提示，采用加粗斜体。
 - 新增数据库迁移 `drizzle/0003_account_workflow.sql`，添加置顶、删除标记、新手指引状态、API 配置表和任务 API 关联字段，所有旧记录保留。
 

@@ -162,7 +162,7 @@ test('self-host origin checks work behind Nginx and forwarded headers cannot byp
  const mock=mockUpstream(),dir=await mkdtemp(join(tmpdir(),'meow-proxy-'));migrate(dir);const app=await launch(dir,mock);
  try{
   assert.equal((await app.request('/healthz')).status,200);
-  const page=await (await app.request('/')).text();assert.match(page,/id="activity-open" hidden/);assert.match(page,/id="activity-dialog"/);
+  const page=await (await app.request('/canvas')).text();assert.match(page,/id="activity-open" hidden/);assert.match(page,/id="activity-dialog"/);
   const activityAsset=await app.request('/activity.js');assert.equal(activityAsset.status,200);assert.match(await activityAsset.text(),/mountActivity/);
   assert.equal((await app.request('/',{headers:{host:'evil.example'}})).status,421);
   assert.equal((await app.request('/api/auth/password/register',{body:{},headers:{origin:'https://evil.example'}})).status,403);
@@ -227,4 +227,24 @@ test('self-host persists encrypted API profiles, conversations and private refer
   await app.request('/api/auth/password/register',{body:other});
   assert.equal((await app.request(`/api/tasks/${task.id}/references/0`)).status,404);
  }finally{await app.close();mock.restore();await rm(dir,{recursive:true,force:true});}
+});
+
+test('Tencent single origin opens the picker and links both workspaces back home',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meow-picker-'));
+ const host='https://imagemeow.yoband.cn';
+ migrate(dir);
+ const app=await launch(dir,null,host);
+ try{
+  for(const path of ['/','/index.html','/workspaces']){
+   const page=await (await app.request(path)).text();
+   assert(page.includes('href="/chat"')&&page.includes('href="/canvas"'));
+   assert(page.includes('rel="canonical" href="'+host+'/"'));
+  }
+  for(const mode of ['chat','canvas']){
+   const page=await (await app.request('/'+mode)).text();
+   assert(page.includes('data-workspace="'+mode+'"'));
+   assert(page.includes('class="workspace-home" href="/"'));
+   assert(page.includes('rel="canonical" href="'+host+'/'+mode+'"'));
+  }
+ }finally{await app.close();await rm(dir,{recursive:true,force:true});}
 });

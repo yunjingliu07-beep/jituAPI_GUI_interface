@@ -1,4 +1,8 @@
-# Ubuntu 24.04 自托管部署
+# 腾讯云生产环境
+
+当前部署以[腾讯云维护说明](tencent.md)为准。以下为香港部署历史记录，请勿在腾讯云执行旧站切换、清空数据或导入账号步骤。
+
+## Ubuntu 24.04 自托管部署
 
 香港服务器的正式域名为 **`https://imagemeow.top/`**。香港机直接从 GitHub `main` 拉取源码，运行 Node.js 24、Nginx、systemd 和本机 SQLite。迁移和上线状态见[生产迁移记录](production-migration.md)，日常维护见[源码同步说明](source-sync.md)。
 
