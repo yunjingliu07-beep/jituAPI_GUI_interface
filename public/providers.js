@@ -1,6 +1,14 @@
 export const PROVIDER_NAMES = {jitu:'即图',toapis:'ToAPIs'};
 export const JITU_IMAGE_MODELS = ['gpt-image-2.5-flare','gpt-image-2.6','gpt-image-2.6-flare','gpt-image-2.6-sunburst','gpt-image-1k-2k-4k-th','gpt-image-2.5-sunburst','gpt-image-2','gpt-image-2.5'];
-export const JITU_VIDEO_MODELS = ['muse-video','muse-video-cdn'];
+const jituVideoRatios = ['16:9','9:16'];
+const museVideo = {minSeconds:4,maxSeconds:10,ratios:jituVideoRatios,rate:3};
+const jituVideoSpecs = {
+ 'muse-video':{...museVideo,label:'Muse Video'},
+ 'muse-video-cdn':{...museVideo,label:'Muse Video CDN',rate:4},
+ 'muse2.0':{label:'Muse 2.0',minSeconds:1,maxSeconds:30,ratios:[...jituVideoRatios,'4:3','3:4','1:1','3:2','2:3'],rate:3,promptLimit:4000}
+};
+export const JITU_VIDEO_MODELS = Object.keys(jituVideoSpecs);
+export const jituVideoModel = id => typeof id==='string'&&Object.hasOwn(jituVideoSpecs,id)?jituVideoSpecs[id]:null;
 const standardRatios = ['1:1','3:2','2:3','4:3','3:4','5:4','4:5','16:9','9:16','21:9'];
 const bananaRatios = ['auto',...standardRatios,'1:4','4:1','1:8','8:1'];
 const seedreamRatios = ['1:1','4:3','3:4','16:9','9:16','3:2','2:3','21:9'];
@@ -42,10 +50,11 @@ export function applyModel(settings,kind,provider,id) {
   textTemperature:settings.textTemperature>model?.temperatureMax?null:settings.textTemperature??null
  };
  if(kind==='video'){
+  const spec=model||jituVideoModel(id);
   return {
    videoProvider:provider,videoModel:id,
-   videoRatio:(model?.ratios||['16:9','9:16']).includes(settings.videoRatio)?settings.videoRatio:'16:9',
-   videoSeconds:Math.max(model?.minSeconds||4,Math.min(model?.maxSeconds||10,Number(settings.videoSeconds)||4)),
+   videoRatio:(spec?.ratios||jituVideoRatios).includes(settings.videoRatio)?settings.videoRatio:'16:9',
+   videoSeconds:Math.max(spec?.minSeconds??4,Math.min(spec?.maxSeconds??10,Number(settings.videoSeconds)||4)),
    videoResolution:model?.resolutions.includes(settings.videoResolution)?settings.videoResolution:model?.defaultResolution||model?.resolutions.at(-1)||'720p',
    videoInputMode:model?settings.videoInputMode||'reference':'reference'
   };

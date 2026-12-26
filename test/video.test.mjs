@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {createHandler,sha,syncPendingResults} from '../worker/core.js';
 import {localDB} from '../scripts/d1-local.mjs';
 import {mockBucket,PNG} from './fixtures.mjs';
+import {applyModel} from '../public/providers.js';
 
 const origin='https://studio.example';
 const key='sk-jitu-video-test-original';
@@ -124,6 +125,57 @@ test('video uses a single HTTPS link or a saved upload and validates video-speci
   {...videoInput,input_reference:'https://images.example:8443/train.png'},upload(PNG)
  ])assert.equal((await app.create(invalid)).status,400);
  assert.equal(requests.length,2);
+});
+
+test('Muse 2.0 uses the documented duration and images fields and downloads through the private proxy',async t=>{
+ const model='muse2.0',upstreamId='video_muse2',requests=[];
+ const image=await readFile(new URL('../public/site-icon.png',import.meta.url));
+ const app=await setup(t,(url,opts)=>{
+  if(url.endsWith('/v1/videos')){
+   requests.push(JSON.parse(opts.body));
+   return Response.json({id:upstreamId,request_id:12345,status:'queued'},{status:202});
+  }
+  if(url.endsWith('/v1/videos/'+upstreamId))return Response.json({status:'completed'});
+  assert(url.endsWith('/v1/videos/'+upstreamId+'/content?delivery=file'));
+  assert.equal(opts.redirect,'error');
+  assert.equal(opts.headers.Authorization,'Bearer '+key);
+  assert.equal(opts.headers.Range,'bytes=0-3');
+  return new Response('abcd',{status:206,headers:{'Content-Type':'video/mp4','Content-Range':'bytes 0-3/8'}});
+ });
+ const input={...videoInput,model,seconds:'30',aspect_ratio:'3:2'};
+ const link='https://images.example/train.png';
+ const created=await app.create({...input,input_reference:link});
+ assert.equal(created.status,202);
+ const {task}=await created.json();
+ assert.equal(task.upstreamId,upstreamId);
+ assert.equal(task.uiSettings.videoSeconds,30);
+ assert.equal(task.uiSettings.videoReferenceURL,link);
+ assert.deepEqual(requests[0],{model,prompt:input.prompt,duration:30,aspect_ratio:'3:2',images:[link]});
+ const taskPath='/api/tasks/'+task.id,headers={'X-Jitu-Key':key};
+ assert.equal((await (await app.request(taskPath,{headers})).json()).task.status,'succeeded');
+ const video=await app.request(taskPath+'/video?download',{headers:{...headers,Range:'bytes=0-3'}});
+ assert.equal(video.status,206);
+ assert.equal(await video.text(),'abcd');
+
+ const upload=new FormData();
+ for(const [name,value] of Object.entries({...input,seconds:'1'}))upload.set(name,value);
+ upload.set('image',new Blob([image],{type:'image/png'}),'train.png');
+ const uploaded=await app.create(upload);
+ assert.equal(uploaded.status,202);
+ assert.equal((await uploaded.json()).task.references.length,1);
+ assert.deepEqual(requests[1],{model,prompt:input.prompt,duration:1,aspect_ratio:'3:2',images:['data:image/png;base64,'+image.toString('base64')]});
+ assert.equal((await app.create(input)).status,202);
+ assert.deepEqual(requests[2],{model,prompt:input.prompt,duration:30,aspect_ratio:'3:2'});
+
+ for(const invalid of [{seconds:'0'},{seconds:'31'},{seconds:'3.5'},{prompt:'猫'.repeat(4001)},{aspect_ratio:'21:9'}]){
+  assert.equal((await app.create({...input,...invalid})).status,400);
+ }
+ assert.equal(requests.length,3);
+ const settings={videoSeconds:30,videoRatio:'3:2'};
+ assert.equal(applyModel(settings,'video','jitu',model).videoSeconds,30);
+ assert.equal(applyModel(settings,'video','jitu',model).videoRatio,'3:2');
+ assert.equal(applyModel(settings,'video','jitu','muse-video').videoSeconds,10);
+ assert.equal(applyModel(settings,'video','jitu','muse-video').videoRatio,'16:9');
 });
 
 test('concurrent and ambiguous video submissions never submit the same paid request twice',async t=>{

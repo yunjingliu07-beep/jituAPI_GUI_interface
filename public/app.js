@@ -1,4 +1,4 @@
-import {JITU_IMAGE_MODELS,JITU_VIDEO_MODELS,PROVIDER_NAMES,applyModel,imageResolutionValue,toapisModel,toapisModels} from '/providers.js';
+import {JITU_IMAGE_MODELS,JITU_VIDEO_MODELS,PROVIDER_NAMES,applyModel,imageResolutionValue,jituVideoModel,toapisModel,toapisModels} from '/providers.js';
 import {imageResolutions,imageSizeLabel,requestedSize,resolutionLabel} from '/parameters.js';
 import {mountActivity} from '/activity.js';
 const paths={keybox:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM14.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM12 10.5V17m0-3h3m-3 3h2',info:'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',panel:'M6.5 4h11a2.5 2.5 0 0 1 2.5 2.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11A2.5 2.5 0 0 1 6.5 4ZM9 4v16',plus:'M12 5v14M5 12h14',search:'M20 20l-5-5M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0',key:'M14 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM10 14l-7 7m3-3 2 2m0-4 2 2',more:'M5 12h.01M12 12h.01M19 12h.01',up:'m7 11 5-5 5 5M12 6v13',chevron:'m8 10 4 4 4-4',ratio:'M6.5 5h11a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9A2.5 2.5 0 0 1 6.5 5ZM8 2v6M2 9h6',image:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM3 16l6-6 6 7 3-3 3 4M15 7h.01',stack:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 10.5v-5A2.5 2.5 0 0 1 5.5 3ZM3 13v2.5A2.5 2.5 0 0 0 5.5 18h13a2.5 2.5 0 0 0 2.5-2.5V13M3 18v1.5A2.5 2.5 0 0 0 5.5 22h13a2.5 2.5 0 0 0 2.5-2.5V18',check:'m5 12 4 4L19 6',download:'M12 3v12m-5-5 5 5 5-5M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V17',copy:'M10.5 8h8a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5h-8A2.5 2.5 0 0 1 8 18.5v-8A2.5 2.5 0 0 1 10.5 8ZM16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8',refresh:'M20 8a8 8 0 1 0 0 8M20 3v5h-5',edit:'m14 4 6 6M3 21l5-1L21 7l-5-5L3 15Z',close:'m6 6 12 12M6 18 18 6'};
@@ -26,9 +26,9 @@ let deletedConversationIds=new Set(),guideAcknowledgedThisVisit=false,guideAfter
 let models=JITU_IMAGE_MODELS;
 const current=()=>threads.get(activeId);
 const runtime=id=>{if(!runtimes.has(id))runtimes.set(id,{});return runtimes.get(id)};
-const modelLabels=new Map([['gpt-image-2.6','GPT Image 2.6'],['gpt-image-2.6-flare','GPT Image 2.6 Flare'],['gpt-image-2.6-sunburst','GPT Image 2.6 Sunburst'],['gpt-image-2.5-flare','GPT Image 2.5 Flare'],['muse-video','Muse Video'],['muse-video-cdn','Muse Video CDN']]);
+const modelLabels=new Map([['gpt-image-2.6','GPT Image 2.6'],['gpt-image-2.6-flare','GPT Image 2.6 Flare'],['gpt-image-2.6-sunburst','GPT Image 2.6 Sunburst'],['gpt-image-2.5-flare','GPT Image 2.5 Flare']]);
 function modelName(model,provider='jitu'){
- const label=provider==='toapis'?(['image','video','text'].map(kind=>toapisModel(model,kind)).find(Boolean)?.label||model):modelLabels.get(model)||model;
+ const label=provider==='toapis'?(['image','video','text'].map(kind=>toapisModel(model,kind)).find(Boolean)?.label||model):jituVideoModel(model)?.label||modelLabels.get(model)||model;
  return (PROVIDER_NAMES[provider]||PROVIDER_NAMES.jitu)+'：'+label;
 }
 const modelID=(provider,id)=>provider+':'+id;
@@ -517,6 +517,8 @@ function renderSettings(){
  const s=current().settings,video=videoMode(s);
  const imageSpec=s.imageProvider==='toapis'?toapisModel(s.model,'image'):null;
  const videoSpec=s.videoProvider==='toapis'?toapisModel(s.videoModel,'video'):null;
+ const videoParameters=videoSpec||jituVideoModel(s.videoModel);
+ const minSeconds=videoParameters?.minSeconds??4,maxSeconds=videoParameters?.maxSeconds??10;
  const multipleVideo=video&&Boolean(videoSpec);
  const provider=video?s.videoProvider:s.imageProvider;
  $('#video-settings').hidden=!video;
@@ -528,8 +530,8 @@ function renderSettings(){
  $('#mode').value=s.mode;
  $('#mask-field').hidden=s.mode!=='mask';
  setSelect('#video-model',modelChoices('video'),modelID(s.videoProvider,s.videoModel),choiceName);
- setSelect('#video-seconds',Array.from({length:(videoSpec?.maxSeconds||10)-(videoSpec?.minSeconds||4)+1},(_,i)=>i+(videoSpec?.minSeconds||4)),s.videoSeconds,v=>v+' 秒');
- setSelect('#video-ratio',videoSpec?.ratios||['16:9','9:16'],s.videoRatio);
+ setSelect('#video-seconds',Array.from({length:maxSeconds-minSeconds+1},(_,i)=>i+minSeconds),s.videoSeconds,v=>v+' 秒');
+ setSelect('#video-ratio',videoParameters?.ratios||['16:9','9:16'],s.videoRatio);
  setSelect('#video-resolution',videoSpec?.resolutions||[],s.videoResolution);
  setSelect('#video-input-mode',videoInputOptions(s.videoModel),s.videoInputMode,mode=>videoInputNames[mode]);
  $('#video-resolution-field').hidden=!videoSpec;
@@ -610,7 +612,7 @@ function updateSize(){
   indicator.textContent=video?`${settings.videoResolution} · ${settings.videoSeconds} 秒`:settings.model==='midjourney'?'四宫格':`${imageResolutionValue(settings.resolution)} · ${settings.ratio}`;
   indicator.title='费用以 ToAPIs 返回的结算金额为准。';
  }else if(video){
-  const rate=settings.videoModel==='muse-video-cdn'?4:3;
+  const rate=jituVideoModel(settings.videoModel)?.rate??3;
   indicator.textContent=`标准价 ¥${(rate*Number(settings.videoSeconds)/100).toFixed(2)}`;
   indicator.title='标准渠道参考价格，实际费用以即图账户报价为准。';
  }else{
@@ -726,7 +728,8 @@ function mediaSubmission(id,t,kind,settings,prompt,files,mask=null,referenceURL=
  const video=kind==='video',provider=video?settings.videoProvider:settings.imageProvider;
  const apiProfileId=submissionProfile(provider,video?settings.videoModel:settings.model);
  const spec=provider==='toapis'?toapisModel(video?settings.videoModel:settings.model,kind):null;
- if(!prompt||Array.from(prompt).length>(spec?.promptLimit||10000))throw Error('请输入当前模型支持长度的提示词。');
+ const promptLimit=(spec||(video?jituVideoModel(settings.videoModel):null))?.promptLimit??10000;
+ if(!prompt||Array.from(prompt).length>promptLimit)throw Error(`请输入提示词，最多 ${promptLimit} 个字符。`);
  const problem=referenceProblem(files,settings);
  if(problem)throw Error(problem);
  if(video&&spec&&settings.videoInputMode!=='reference'){

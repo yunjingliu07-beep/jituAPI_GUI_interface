@@ -1,11 +1,10 @@
-import {DEFAULT_TEXT_MAX_TOKENS,JITU_IMAGE_MODELS,JITU_VIDEO_MODELS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,toapisModel} from '../public/providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,JITU_IMAGE_MODELS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,jituVideoModel,toapisModel} from '../public/providers.js';
 const TOAPIS = 'https://api.toapis.cn';
 const UPSTREAM = 'https://www.jituapi.cn';
 const TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const LIMIT = 50 * 1024 * 1024;
 const RESULT_IMAGE_LIMIT = 64 * 1024 * 1024;
 const VIDEO_REFERENCE_LIMIT = 5_000_000;
-const VIDEO_RATIO = new Set(['16:9','9:16']);
 const VIDEO_STATUSES = {queued:'queued',pending:'queued',running:'running',processing:'running',in_progress:'running',completed:'succeeded',succeeded:'succeeded',failed:'failed',cancelled:'failed',canceled:'failed',expired:'expired',unknown:'unknown'};
 const VIDEO_UNKNOWN = '即图尚未确认这次视频提交，费用可能仍处于预占状态。请在即图控制台核对，避免重复提交。';
 const enc = new TextEncoder();
@@ -551,6 +550,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.26.1',date:'2026-12-26',title:'新增即图 Muse 2.0 视频模型',
+ changes:['对话生图和无限画布的视频生成均可选择即图 Muse 2.0，支持 1–30 秒、七种常用画幅和单张参考图。标准渠道参考价为 ¥0.03/秒。']
+},{
  version:'2026.12.21.1',date:'2026-12-21',title:'从首页选择创作方式',
  changes:['首页可直接选择对话生图或无限画布。在工作区顶部点击「切换工作区」即可返回首页。']
 },{
@@ -907,22 +909,28 @@ async function readVideoInput(req) {
   input=Object.fromEntries(form);
   try{input.uiSettings=JSON.parse(input.uiSettings||'null');}catch{throw new AppError('创作设置无法读取。');}
  }else input=await bodyJSON(req,65_536);
- assert(input&&typeof input==='object'&&JITU_VIDEO_MODELS.includes(input.model),'请选择支持的视频模型。');
- assert(typeof input.prompt==='string'&&input.prompt.trim()&&input.prompt.length<=10000,'请描述你想生成的视频，最多 10000 个字符。');
- assert(typeof input.seconds==='string'&&/^(?:[4-9]|10)$/.test(input.seconds),'视频时长须为 4–10 秒的整数。');
+ const spec=jituVideoModel(input?.model);
+ assert(spec,'请选择支持的视频模型。');
+ const muse2=input.model==='muse2.0';
+ const promptLimit=spec.promptLimit??10000;
+ const prompt=typeof input.prompt==='string'?input.prompt.trim():'';
+ assert(prompt&&(muse2?Array.from(prompt).length:input.prompt.length)<=promptLimit,`请描述你想生成的视频，最多 ${promptLimit} 个字符。`);
+ const seconds=typeof input.seconds==='string'&&/^[1-9]\d*$/.test(input.seconds)?Number(input.seconds):NaN;
+ assert(seconds>=spec.minSeconds&&seconds<=spec.maxSeconds,
+  `视频时长须为 ${spec.minSeconds}–${spec.maxSeconds} 秒的整数。`);
  const ratio=input.aspect_ratio??'16:9';
- assert(VIDEO_RATIO.has(ratio),'视频比例请选择 16:9 或 9:16。');
- const p={mode:'video',prompt:input.prompt.trim(),model:input.model,size:ratio,n:1};
- const uiSettings=cleanSettings({...input.uiSettings,mode:'video',videoModel:p.model,videoRatio:ratio,videoSeconds:Number(input.seconds)});
- const payload={model:p.model,prompt:p.prompt,seconds:input.seconds,aspect_ratio:ratio};
- let referenceURL=null;
+ assert(spec.ratios.includes(ratio),`视频比例请选择 ${spec.ratios.join('、')}。`);
+ const p={mode:'video',prompt,model:input.model,size:ratio,n:1};
+ const uiSettings=cleanSettings({...input.uiSettings,mode:'video',videoModel:p.model,videoRatio:ratio,videoSeconds:seconds});
+ const payload={model:p.model,prompt:p.prompt,...(muse2?{duration:seconds}:{seconds:input.seconds}),aspect_ratio:ratio};
+ let referenceURL=null,reference=null;
  const referenceInputs=[],fingerprints=[input.seconds];
  if(input.input_reference!=null&&input.input_reference!==''){
   assert(!file&&typeof input.input_reference==='string'&&input.input_reference.length<=2048,'请输入一个 HTTPS 图片直链，或上传一张参考图。');
   let url;try{url=new URL(input.input_reference);}catch{}
   assert(url?.protocol==='https:'&&!url.port&&!url.username&&!url.password,'参考图直链必须使用 HTTPS 和 443 端口。');
   referenceURL=url.href;
-  payload.input_reference=referenceURL;
+  reference=referenceURL;
   fingerprints.push(referenceURL);
  }else if(file!=null){
   assert(typeof file.arrayBuffer==='function'&&file.size>0&&TYPES.has(file.type),'视频参考图仅支持 PNG、JPG 或 WebP。');
@@ -936,7 +944,11 @@ async function readVideoInput(req) {
   let base64='';
   // Encode in multiples of three to avoid padding anywhere except the end.
   for(let offset=0;offset<bytes.length;offset+=24_576)base64+=btoa(String.fromCharCode(...bytes.subarray(offset,offset+24_576)));
-  payload.input_reference=`data:${info.type};base64,${base64}`;
+  reference=`data:${info.type};base64,${base64}`;
+ }
+ if(reference){
+  if(muse2)payload.images=[reference];
+  else payload.input_reference=reference;
  }
  const taskSettings=referenceURL?JSON.stringify({...JSON.parse(uiSettings),videoReferenceURL:referenceURL}):uiSettings;
  return {p,conversationId:input.conversationId,uiSettings,taskSettings,forward:JSON.stringify(payload),fingerprints,referenceInputs};
@@ -1403,8 +1415,9 @@ async function downloadVideo(env,user,workspace,id,req) {
  assert(task.status!=='expired'&&!isExpiredTask(task),'视频文件已过期。',410);
  assert(task.status==='succeeded'&&task.upstream_id,'视频还没有生成完成。',409);
  const range=req.headers.get('range');
+ const delivery=task.model==='muse2.0'?'?delivery=file':'';
  const response=task.provider==='toapis'?await openToapisVideo(task,req):
-  await upstream(`/v1/videos/${encodeURIComponent(task.upstream_id)}/content`,await taskKey(req,env,user,task),{headers:range?{Range:range}:{}});
+  await upstream(`/v1/videos/${encodeURIComponent(task.upstream_id)}/content${delivery}`,await taskKey(req,env,user,task),{headers:range?{Range:range}:{}});
 
  const headers=new Headers({'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});
  for(const name of ['Accept-Ranges','Content-Range'])if(response.headers.has(name))headers.set(name,response.headers.get(name));

@@ -1,4 +1,4 @@
-import {DEFAULT_TEXT_MAX_TOKENS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,applyModel,toapisModel} from './providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,applyModel,jituVideoModel,toapisModel} from './providers.js';
 import {mountGraphNav} from './graph-nav.js';
 import {editAuxNode} from './node-assistant.js';
 import {openMediaTools} from './media-tools.js';
@@ -458,10 +458,11 @@ export function mountGraph(h){
    panel.append(options);
   }
   if(video){
+   const videoSpec=model||jituVideoModel(modelID);
    const adaptive=model?.adaptiveFrames&&settings.videoInputMode!=='reference';
    if(adaptive)controls.append(el('span','graph-provider-note','自适应比例'));
-   else parameter('videoRatio','比例',model?.ratios||['16:9','9:16']);
-   const min=model?.minSeconds||4,max=model?.maxSeconds||10;
+   else parameter('videoRatio','比例',videoSpec?.ratios||['16:9','9:16']);
+   const min=videoSpec?.minSeconds??4,max=videoSpec?.maxSeconds??10;
    parameter('videoSeconds','时长',Array.from({length:max-min+1},(_,i)=>i+min),v=>v+' 秒');
    if(model){
     parameter('videoResolution','清晰度',model.resolutions);
