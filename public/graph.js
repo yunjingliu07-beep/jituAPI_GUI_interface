@@ -8,6 +8,10 @@ import {imageResolutions,resolutionLabel} from './parameters.js';
 const labels={text:'文本',image:'图片',video:'视频',audio:'音频',script:'脚本',group:'分组'};
 const creatableKinds=['text','image','video'];
 const nodeWidth=310;
+const minNodeWidth=80;
+const maxNodeWidth=2000;
+const defaultEditorWidth=640;
+const defaultEditorGutter=24;
 const textImageTypes=['image/png','image/jpeg','image/webp'];
 const textImageTotalLimit=49*1024*1024;
 const linkDragThreshold=5;
@@ -21,23 +25,28 @@ const validMedia=m=>m&&/^\/api\/(?:canvas\/[\da-f-]{36}\/[\da-f-]{36}|tasks\/[\d
 const taskMedia=(t,index=0)=>t?.status==='succeeded'&&!t.deletedImages?.includes(index)?{url:'/api/tasks/'+t.id+(t.mode==='video'?'/video':'/images/'+index),type:t.mode==='video'?'video/mp4':t.savedImages?.find(file=>file.index===index)?.type||'image/png',name:t.prompt.slice(0,50)}:null;
 function normalizeMedia(input){if(!validMedia(input))throw Error('此素材暂时无法读取。');return input;}
 
+export function canvasNodeWidth(width,fallback=nodeWidth){
+ return Math.min(maxNodeWidth,Math.max(minNodeWidth,Number.isFinite(width)?width:fallback));
+}
+
 export function mountGraph(h){
  const {app,studio,surface,world}=h;
  const style=getComputedStyle(studio);
  const editorMaxWidth=parseFloat(style.getPropertyValue('--graph-editor-max-width'));
- const editorGutter=parseFloat(style.getPropertyValue('--graph-editor-gutter'));
+ const cssGutter=parseFloat(style.getPropertyValue('--graph-editor-gutter'));
+ const editorGutter=Number.isFinite(cssGutter)?cssGutter:defaultEditorGutter;
  const frameBorders=2;
- const mediaNodeWidth=editorMaxWidth+frameBorders;
- const defaultMediaWidth=()=>Math.min(mediaNodeWidth,studio.clientWidth-editorGutter+frameBorders);
+ const mediaNodeWidth=canvasNodeWidth(editorMaxWidth+frameBorders,defaultEditorWidth+frameBorders);
+ const defaultMediaWidth=()=>canvasNodeWidth(Math.min(mediaNodeWidth,studio.clientWidth-editorGutter+frameBorders));
  const mediaNodeHeight=width=>(width-frameBorders)*9/16+32+frameBorders;
  let boardId,active=null,drawer=null,clipboard=null,wire=null,paths=null,frame=0,space=false,picking=null,editorEvents=null,editorPosition=null;
  const textUploads=new Set();
  const busy=new Set(),executing=new Set(),maskFiles=new Map(),legacyTasks=new Map(),variants=new Map();
  const b=()=>h.current();
  const box=key=>b()?.layout[key];
- const hasDefaultMediaWidth=(key,node)=>!node.customWidth&&(node.w===nodeWidth||node.w===mediaNodeWidth)&&usesMediaPreview(key,node);
- const layoutWidth=(key,node=box(key))=>hasDefaultMediaWidth(key,node)?mediaNodeWidth:node.w;
- const displayWidth=(key,node=box(key))=>hasDefaultMediaWidth(key,node)?defaultMediaWidth():node.w;
+ const hasDefaultMediaWidth=(key,node)=>!node.customWidth&&(canvasNodeWidth(node.w)===nodeWidth||node.w===mediaNodeWidth)&&usesMediaPreview(key,node);
+ const layoutWidth=(key,node=box(key))=>hasDefaultMediaWidth(key,node)?mediaNodeWidth:canvasNodeWidth(node.w);
+ const displayWidth=(key,node=box(key))=>hasDefaultMediaWidth(key,node)?defaultMediaWidth():canvasNodeWidth(node.w);
  const task=id=>id&&app.allTasks().find(t=>(t.idempotencyKey||t.id)===id);
  const selected=()=>[...(b()?.selected||[])].filter(k=>b().nodes.has(k)&&!box(k)?.hidden);
  const act=fn=>(...args)=>Promise.resolve().then(()=>fn(...args)).catch(e=>app.toast(e.message||String(e)));

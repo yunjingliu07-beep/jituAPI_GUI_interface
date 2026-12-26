@@ -550,6 +550,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.26.2',date:'2026-12-26',title:'修复画布节点保存',
+ changes:['修复画布节点宽度异常时出现「无效尺寸」、导致视频无法提交的问题。']
+},{
  version:'2026.12.26.1',date:'2026-12-26',title:'新增即图 Muse 2.0 视频模型',
  changes:['对话生图和无限画布的视频生成均可选择即图 Muse 2.0，支持 1–30 秒、七种常用画幅和单张参考图。标准渠道参考价为 ¥0.03/秒。']
 },{

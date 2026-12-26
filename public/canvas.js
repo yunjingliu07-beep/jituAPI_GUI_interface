@@ -1,4 +1,4 @@
-import {mountGraph} from './graph.js';
+import {canvasNodeWidth,mountGraph} from './graph.js';
 const $=s=>document.querySelector(s);
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
 const defaultView=()=>({x:32,y:32,zoom:1});
@@ -38,7 +38,11 @@ export function mountCanvas(app){
  }
  function save(b,patch){
   if(!app.user()||!live(b))return;
-  Object.assign(b.dirty,structuredClone(patch));clearTimeout(b.timer);
+  const snapshot=structuredClone(patch);
+  for(const [key,node] of Object.entries(snapshot)){
+   if(key!=='view'&&!node.deleted)node.w=canvasNodeWidth(node.w);
+  }
+  Object.assign(b.dirty,snapshot);clearTimeout(b.timer);
   status(b,'正在保存…');b.timer=setTimeout(()=>flush(b).catch(()=>{}),240);
  }
  function flush(b){
@@ -314,7 +318,7 @@ export function mountCanvas(app){
   if(g.kind==='box'){const rect=$('#selection-box');rect.hidden=false;Object.assign(rect.style,{left:Math.min(g.p.x,p.x)+'px',top:Math.min(g.p.y,p.y)+'px',width:Math.abs(dx)+'px',height:Math.abs(dy)+'px'});}
   if(g.before)for(const [key,r] of Object.entries(g.before)){
    const node=current.layout[key];if(!node||node.deleted)continue;
-   Object.assign(node,g.kind==='resize'?{w:clamp(g.width+dx/g.view.zoom,80,2000),customWidth:true}:{x:r.x+dx/g.view.zoom,y:r.y+dy/g.view.zoom});paint(key);
+   Object.assign(node,g.kind==='resize'?{w:canvasNodeWidth(g.width+dx/g.view.zoom),customWidth:true}:{x:r.x+dx/g.view.zoom,y:r.y+dy/g.view.zoom});paint(key);
   }
   graph.overlay();
  };
