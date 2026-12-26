@@ -1,10 +1,9 @@
-import {DEFAULT_TEXT_MAX_TOKENS,JITU_IMAGE_MODELS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,jituVideoModel,toapisModel} from '../public/providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,JITU_IMAGE_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,jituReferenceFormat,jituVideoDelivery,jituVideoModel,toapisModel} from '../public/providers.js';
 const TOAPIS = 'https://api.toapis.cn';
 const UPSTREAM = 'https://www.jituapi.cn';
 const TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const LIMIT = 50 * 1024 * 1024;
 const RESULT_IMAGE_LIMIT = 64 * 1024 * 1024;
-const VIDEO_REFERENCE_LIMIT = 5_000_000;
 const VIDEO_STATUSES = {queued:'queued',pending:'queued',running:'running',processing:'running',in_progress:'running',completed:'succeeded',succeeded:'succeeded',failed:'failed',cancelled:'failed',canceled:'failed',expired:'expired',unknown:'unknown'};
 const VIDEO_UNKNOWN = '即图尚未确认这次视频提交，费用可能仍处于预占状态。请在即图控制台核对，避免重复提交。';
 const enc = new TextEncoder();
@@ -133,7 +132,7 @@ const canvasKey=(owner,board,id)=>`canvas/${owner}/${board}/${id}`;
 const graphKey=/^(?:asset|task|ref|node):[a-zA-Z0-9:-]{1,100}$/;
 const mediaPath=/^\/api\/(?:canvas\/[a-f0-9-]{36}\/[a-f0-9-]{36}|tasks\/[a-f0-9-]{36}\/(?:images\/\d+|references\/\d+|video))$/;
 function graphNodeData(value){
- const kinds=['image','text','video','audio','script','group'];
+ const kinds=['image','text','video','audio','file','script','group'];
  assert(kinds.includes(value.kind)&&typeof value.title==='string'&&value.title.length<=180,'节点类型或名称无效');
  assert(typeof value.prompt==='string'&&value.prompt.length<=(value.kind==='text'?TEXT_NODE_CONTENT_LIMIT:10000),'节点文字过长');
  const links=value.inputs||[];
@@ -164,7 +163,7 @@ function graphNodeData(value){
  }
  if(value.request){assert(/^[a-f0-9-]{36}$/.test(value.request),'任务编号无效');data.request=value.request;}
  if(value.media){
-  assert(mediaPath.test(value.media.url)&&['image','video','audio'].includes(String(value.media.type).split('/')[0]),'素材地址无效');
+  assert(mediaPath.test(value.media.url)&&(['image','video','audio'].includes(String(value.media.type).split('/')[0])||jituReferenceFormat({type:value.media.type})?.kind==='file'),'素材地址无效');
   data.media={url:value.media.url,type:String(value.media.type).slice(0,80),name:String(value.media.name||value.title).slice(0,180)};
  }
  if(value.settings)data.settings=JSON.parse(cleanSettings(value.settings));
@@ -346,6 +345,7 @@ async function handleCanvas(req,env,user,id,assetId){
   }
   const asset=await lookup();assert(asset?.ready,'素材不存在。',404);
   const headers={'Content-Type':asset.type,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Accept-Ranges':'bytes'};
+  if(asset.type.startsWith('application/'))headers['Content-Disposition']=`attachment; filename*=UTF-8''${encodeURIComponent(asset.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16))}`;
   const range=req.headers.get('range');
   let offset=0,length=asset.size;
   if(range){
@@ -398,7 +398,11 @@ async function handleCanvas(req,env,user,id,assetId){
    const bytes=new Uint8Array(await file.slice(0,12).arrayBuffer());
    const signature=String.fromCharCode(...bytes);
    const sound=(file.type==='audio/mpeg'&&(signature.startsWith('ID3')||bytes[0]===255&&(bytes[1]&224)===224))||(['audio/wav','audio/x-wav'].includes(file.type)&&signature.startsWith('RIFF')&&signature.endsWith('WAVE'))||(file.type==='audio/ogg'&&signature.startsWith('OggS'))||(['audio/mp4','audio/x-m4a'].includes(file.type)&&signature.slice(4,8)==='ftyp')||(file.type==='audio/webm'&&[26,69,223,163].every((b,i)=>bytes[i]===b));
-   assert(sound||(file.type==='video/mp4'&&String.fromCharCode(...bytes.slice(4,8))==='ftyp')||(file.type==='video/webm'&&[26,69,223,163].every((b,i)=>bytes[i]===b)),'请选择支持的图片、视频或音频。');
+   const baseVideo=(file.type==='video/mp4'&&signature.slice(4,8)==='ftyp')||(file.type==='video/webm'&&[26,69,223,163].every((b,i)=>bytes[i]===b));
+   const existingTypes=['audio/mpeg','audio/wav','audio/x-wav','audio/ogg','audio/mp4','audio/x-m4a','audio/webm','video/mp4','video/webm'];
+   const otherFormat=!existingTypes.includes(file.type)&&jituReferenceFormat({type:file.type});
+   assert(sound||baseVideo||otherFormat,'请选择支持的图片、视频、音频或文档。');
+   if(otherFormat?.kind==='image')assert(file.size<=20*1024*1024,'每张图片不能超过 20 MiB。',413);
   }
   const usage=await storageUsage(env,user.id);
   assert(usage.bytes+file.size-(existing?.size||0)<=await accountStorageLimit(env,user),'个人空间不足，请先清理画布。',507);
@@ -550,6 +554,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.27.1',date:'2026-12-27',title:'补齐即图 Muse 视频设置',
+ changes:['新增 Muse Video Flash。四款即图视频模型均支持自动时长、自定义画幅、分辨率、交付尺寸、创作偏好和生成超时。','对话与画布支持为即图视频添加图片、视频、音频和文档参考。']
+},{
  version:'2026.12.26.2',date:'2026-12-26',title:'修复画布节点保存',
  changes:['修复画布节点宽度异常时出现「无效尺寸」、导致视频无法提交的问题。']
 },{
@@ -797,8 +804,13 @@ function cleanSettings(raw) {
   if(raw==null)return null;
   assert(raw&&typeof raw==='object'&&!Array.isArray(raw),'创作设置格式不正确。');
   const settings={};
-  for(const key of ['ratio','customRatioWidth','customRatioHeight','resolution','model','count','mode','videoModel','videoRatio','videoSeconds','imageProvider','videoProvider','videoResolution','videoInputMode','textModel']) {
+  for(const key of ['ratio','customRatioWidth','customRatioHeight','resolution','model','count','mode','videoModel','videoRatio','videoSeconds','imageProvider','videoProvider','videoResolution','videoInputMode','videoCustomRatio','videoJituResolution','videoSize','videoTimeout','textModel']) {
     if(raw[key]!=null){assert(['string','number'].includes(typeof raw[key])&&String(raw[key]).length<=150,'创作设置格式不正确。');settings[key]=raw[key];}
+  }
+  for(const [key,limit] of [['videoExtra',4000],...Object.values(JITU_VIDEO_REFERENCE_FIELDS).map(({setting})=>[setting,4096])]){
+   if(raw[key]==null)continue;
+   assert(typeof raw[key]==='string'&&raw[key].length<=limit,'视频设置内容过长或格式不正确。');
+   settings[key]=raw[key];
   }
   if(raw.textTemperature!=null){
    assert(Number.isFinite(raw.textTemperature)&&raw.textTemperature>=0&&raw.textTemperature<=2,'温度须在 0–2 之间。');
@@ -861,100 +873,95 @@ async function downloadReference(env,user,workspace,id,index) {
 function videoStatus(raw,fallback=null) {
  return typeof raw==='string'&&Object.hasOwn(VIDEO_STATUSES,raw)?VIDEO_STATUSES[raw]:fallback;
 }
-function videoReferenceInfo(bytes,info) {
- const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
- let {width,height}=info,animated=false;
- if(info.type==='image/png'){
-  for(let offset=8;offset+8<=bytes.length;){
-   const length=view.getUint32(offset),kind=view.getUint32(offset+4);
-   if(kind===0x6163544c){animated=true;break;} // acTL
-   if(kind===0x49444154)break; // IDAT
-   offset+=length+12;
-  }
- }else if(info.type==='image/webp'){
-  for(let offset=12;offset+8<=bytes.length;){
-   const size=view.getUint32(offset+4,true),start=offset+8;
-   if(start+size>bytes.length)break;
-   const kind=view.getUint32(offset);
-   if(kind===0x56503858 && size>=10){ // VP8X
-    animated=!!(bytes[start]&2);
-    width=1+bytes[start+4]+256*bytes[start+5]+65536*bytes[start+6];
-    height=1+bytes[start+7]+256*bytes[start+8]+65536*bytes[start+9];
-    break;
-   }
-   if(kind===0x56503820 && size>=10){ // VP8
-    width=view.getUint16(start+6,true)&0x3fff;
-    height=view.getUint16(start+8,true)&0x3fff;
-    break;
-   }
-   if(kind===0x5650384c && size>=5){ // VP8L
-    const dimensions=view.getUint32(start+1,true);
-    width=1+(dimensions&0x3fff);
-    height=1+((dimensions>>>14)&0x3fff);
-    break;
-   }
-   offset=start+size+(size%2);
-  }
- }
- assert(!animated,'视频参考图必须是静态单帧图片。');
- assert(width>=64&&height>=64&&width<=4096&&height<=4096&&width*height<=4194304,'视频参考图边长须为 64–4096 像素，总像素不能超过 4194304。');
+function videoInteger(value,label){
+ const n=typeof value==='string'&&/^\d+$/.test(value)?Number(value):value;
+ assert(Number.isSafeInteger(n)&&n>=0,`${label}须为非负整数。`);
+ return n;
+}
+function videoReferenceURL(raw) {
+ assert(typeof raw==='string'&&raw.length<=2048,'参考素材直链不能超过 2048 个字符。');
+ let url;
+ try{url=safeImageURL(raw);}catch{}
+ assert(url?.protocol==='https:','参考素材直链须使用公开的 HTTPS 地址。');
+ return url.href;
+}
+function videoDataURL(bytes,type){
+ let base64='';
+ // Encode in multiples of three to avoid padding anywhere except the end.
+ for(let offset=0;offset<bytes.length;offset+=24_576)base64+=btoa(String.fromCharCode(...bytes.subarray(offset,offset+24_576)));
+ return `data:${type};base64,${base64}`;
 }
 async function readVideoInput(req) {
- let input,file;
- if((req.headers.get('content-type')||'').startsWith('multipart/form-data')){
-  const max=VIDEO_REFERENCE_LIMIT+65_536;
-  assert(Number(req.headers.get('content-length')||0)<=max,'视频参考图不能超过 5 MB。',413);
-  let form;
+ const max=JITU_VIDEO_UPLOAD_LIMIT+65_536;
+ const multipart=(req.headers.get('content-type')||'').startsWith('multipart/form-data');
+ let input,form;
+ if(multipart){
+  assert(Number(req.headers.get('content-length')||0)<=max,'视频参考素材上传合计不能超过 16 MiB。',413);
   try{form=await new Response(limitedBody(req.body,max),{headers:{'Content-Type':req.headers.get('content-type')}}).formData();}
-  catch(e){if(e instanceof AppError)throw e;throw new AppError('参考图上传不完整，请重新选择。');}
-  assert(form.getAll('image').length===1&&!form.has('mask')&&!form.has('image[]'),'视频只支持上传一张参考图。');
-  file=form.get('image');
+  catch(e){if(e instanceof AppError)throw e;throw new AppError('参考素材上传不完整，请重新选择。');}
+  assert(!form.has('mask'),'视频参考素材无需上传遮罩。');
   input=Object.fromEntries(form);
-  try{input.uiSettings=JSON.parse(input.uiSettings||'null');}catch{throw new AppError('创作设置无法读取。');}
+  try{
+   input.uiSettings=JSON.parse(input.uiSettings||'null');
+   for(const {field} of Object.values(JITU_VIDEO_REFERENCE_FIELDS)){
+    if(input[field]!=null)input[field]=JSON.parse(input[field]);
+   }
+  }catch{throw new AppError('创作设置或参考链接无法读取。');}
  }else input=await bodyJSON(req,65_536);
- const spec=jituVideoModel(input?.model);
+ assert(input&&typeof input==='object'&&!Array.isArray(input),'视频请求格式不正确。');
+ const model=input.model??'muse-video',spec=jituVideoModel(model);
  assert(spec,'请选择支持的视频模型。');
- const muse2=input.model==='muse2.0';
- const promptLimit=spec.promptLimit??10000;
  const prompt=typeof input.prompt==='string'?input.prompt.trim():'';
- assert(prompt&&(muse2?Array.from(prompt).length:input.prompt.length)<=promptLimit,`请描述你想生成的视频，最多 ${promptLimit} 个字符。`);
- const seconds=typeof input.seconds==='string'&&/^[1-9]\d*$/.test(input.seconds)?Number(input.seconds):NaN;
- assert(seconds>=spec.minSeconds&&seconds<=spec.maxSeconds,
-  `视频时长须为 ${spec.minSeconds}–${spec.maxSeconds} 秒的整数。`);
- const ratio=input.aspect_ratio??'16:9';
- assert(spec.ratios.includes(ratio),`视频比例请选择 ${spec.ratios.join('、')}。`);
- const p={mode:'video',prompt,model:input.model,size:ratio,n:1};
- const uiSettings=cleanSettings({...input.uiSettings,mode:'video',videoModel:p.model,videoRatio:ratio,videoSeconds:seconds});
- const payload={model:p.model,prompt:p.prompt,...(muse2?{duration:seconds}:{seconds:input.seconds}),aspect_ratio:ratio};
- let referenceURL=null,reference=null;
- const referenceInputs=[],fingerprints=[input.seconds];
- if(input.input_reference!=null&&input.input_reference!==''){
-  assert(!file&&typeof input.input_reference==='string'&&input.input_reference.length<=2048,'请输入一个 HTTPS 图片直链，或上传一张参考图。');
-  let url;try{url=new URL(input.input_reference);}catch{}
-  assert(url?.protocol==='https:'&&!url.port&&!url.username&&!url.password,'参考图直链必须使用 HTTPS 和 443 端口。');
-  referenceURL=url.href;
-  reference=referenceURL;
-  fingerprints.push(referenceURL);
- }else if(file!=null){
-  assert(typeof file.arrayBuffer==='function'&&file.size>0&&TYPES.has(file.type),'视频参考图仅支持 PNG、JPG 或 WebP。');
-  assert(file.size<=VIDEO_REFERENCE_LIMIT,'视频参考图不能超过 5 MB。',413);
-  const bytes=new Uint8Array(await file.arrayBuffer()),info=imageInfo(bytes);
-  assert(info.type===file.type,'图片格式与文件内容不匹配，请重新导出后上传。');
-  videoReferenceInfo(bytes,info);
-  const hash=await sha(bytes);
-  referenceInputs.push({file,kind:'image',hash});
-  fingerprints.push(hash);
-  let base64='';
-  // Encode in multiples of three to avoid padding anywhere except the end.
-  for(let offset=0;offset<bytes.length;offset+=24_576)base64+=btoa(String.fromCharCode(...bytes.subarray(offset,offset+24_576)));
-  reference=`data:${info.type};base64,${base64}`;
+ assert(prompt&&Array.from(prompt).length<=spec.promptLimit,`请描述你想生成的视频，最多 ${spec.promptLimit} 个字符。`);
+ const duration=input.duration??input.seconds;
+ const seconds=duration==null?0:videoInteger(duration,'视频时长');
+ assert(seconds<=spec.maxSeconds,`视频时长须为 1–${spec.maxSeconds} 秒，留空或填写 0 可使用自动时长。`);
+ const timeout=input.timeout==null?undefined:videoInteger(input.timeout,'生成超时');
+ const extra=input.extra??'';
+ assert(typeof extra==='string'&&extra.length<=4000,'创作偏好最多 4000 个字符。');
+ let delivery;
+ try{delivery=jituVideoDelivery(input);}catch(e){throw new AppError(e.message);}
+ // Older browser drafts sent seconds and implicitly used 16:9.
+ if(input.duration==null&&input.seconds!=null&&!delivery.aspect_ratio&&input.aspect_ratio==null)delivery.aspect_ratio='16:9';
+ const ratio=delivery.aspect_ratio||'';
+ const p={mode:'video',prompt,model,size:ratio||'auto',n:1};
+ const payload={model,prompt,...(duration==null?{}:{duration:seconds}),...delivery,...(extra.trim()?{extra:extra.trim()}:{}),...(timeout==null?{}:{timeout})};
+ const referenceInputs=[],mediaKeys=[],settings={...input.uiSettings,mode:'video',videoModel:model,videoSeconds:seconds,
+  videoRatio:spec.ratios.includes(ratio)?ratio:'custom',videoCustomRatio:spec.ratios.includes(ratio)?'':ratio,
+  videoJituResolution:delivery.resolution||'',videoSize:delivery.size||'',videoExtra:extra.trim(),videoTimeout:timeout??''};
+ let total=0;
+ for(const [kind,{field,setting}] of Object.entries(JITU_VIDEO_REFERENCE_FIELDS)){
+  const direct=input[field]??[];
+  assert(Array.isArray(direct),'每类参考素材须使用数组。');
+  const urls=direct.map(videoReferenceURL);
+  if(kind==='image'&&input.input_reference!=null&&input.input_reference!=='')urls.unshift(videoReferenceURL(input.input_reference));
+  const uploads=form?[...form.getAll(kind),...form.getAll(kind+'[]')]:[];
+  const values=[];
+  for(const source of uploads){
+   assert(source&&typeof source.arrayBuffer==='function'&&source.size>0,'请选择有效的参考素材。');
+   total+=source.size;
+   assert(total<=JITU_VIDEO_UPLOAD_LIMIT,'视频参考素材上传合计不能超过 16 MiB。',413);
+   const format=jituReferenceFormat(source);
+   assert(format?.kind===kind,'参考素材格式不受支持，请检查文件类型。');
+   const file=new File([source],source.name,{type:format.type});
+   const bytes=new Uint8Array(await file.arrayBuffer());
+   if(TYPES.has(format.type))assert(imageInfo(bytes).type===format.type,'图片格式与内容不匹配。');
+   const hash=await sha(bytes);
+   referenceInputs.push({file,kind,hash});
+   mediaKeys.push([kind,hash]);
+   values.push(videoDataURL(bytes,format.type));
+  }
+  settings[setting]=urls.join('\n');
+  assert(settings[setting].length<=4096,'同一类型的参考素材链接合计不能超过 4096 个字符。',413);
+  if(values.length||urls.length)payload[field]=[...values,...urls];
+  for(const url of urls)mediaKeys.push([kind,url]);
  }
- if(reference){
-  if(muse2)payload.images=[reference];
-  else payload.input_reference=reference;
- }
- const taskSettings=referenceURL?JSON.stringify({...JSON.parse(uiSettings),videoReferenceURL:referenceURL}):uiSettings;
- return {p,conversationId:input.conversationId,uiSettings,taskSettings,forward:JSON.stringify(payload),fingerprints,referenceInputs};
+ const uiSettings=cleanSettings(settings);
+ const taskSettings=input.input_reference?JSON.stringify({...JSON.parse(uiSettings),videoReferenceURL:videoReferenceURL(input.input_reference)}):uiSettings;
+ const {images,videos,audios,files,...parameters}=payload;
+ const legacyFingerprints=input.seconds!=null&&input.duration==null&&!payload.extra&&timeout==null&&!delivery.resolution&&!delivery.size&&
+  mediaKeys.length<=1&&mediaKeys.every(([kind])=>kind==='image')?[String(input.seconds),...mediaKeys.map(([,value])=>value)]:null;
+ return {p,conversationId:input.conversationId,uiSettings,taskSettings,forward:JSON.stringify(payload),fingerprints:[parameters,mediaKeys],legacyFingerprints,referenceInputs};
 }
 async function toapisFetch(path,key,options={}){
  try{
@@ -1156,14 +1163,14 @@ async function createTask(req,env,user,workspace,video=false) {
   const requestedProvider=req.headers.get('x-api-provider');
   assert(!requestedProvider||requestedProvider===provider,'请选择与模型供应商一致的 API 密钥。',422);
   assert(Number(req.headers.get('content-length')||0)<=LIMIT,'上传总大小不能超过 50 MiB。',413);
-  let p, forward, headers={}, fingerprints=[],conversationId=null,uiSettings=null,taskSettings=null,referenceInputs=[];
+  let p, forward, headers={}, fingerprints=[],conversationId=null,uiSettings=null,taskSettings=null,legacyFingerprints=null,referenceInputs=[];
   let toapisInput;
   if(isToapis){
    toapisInput=await readToapisInput(req,video);
    ({p,fingerprints,conversationId,uiSettings,taskSettings,referenceInputs}=toapisInput);
    headers['Content-Type']='application/json';
   }else if(video){
-   ({p,forward,fingerprints,conversationId,uiSettings,taskSettings,referenceInputs}=await readVideoInput(req));
+   ({p,forward,fingerprints,legacyFingerprints,conversationId,uiSettings,taskSettings,referenceInputs}=await readVideoInput(req));
    headers['Content-Type']='application/json';
   }else if((req.headers.get('content-type')||'').startsWith('multipart/form-data')) {
     let form;try {form=await new Response(limitedBody(req.body,LIMIT),{headers:{'Content-Type':req.headers.get('content-type')}}).formData();} catch(e) {if(e instanceof AppError)throw e;throw new AppError('图片上传不完整，请重新选择图片。');}
@@ -1185,15 +1192,18 @@ async function createTask(req,env,user,workspace,video=false) {
   taskSettings??=uiSettings;
   const reusable=task=>task.upstream_id||['succeeded','failed','expired','timed_out'].includes(task.status)||(video||isToapis)&&task.status==='unknown';
   const keyHash=await profileHash(provider,key);
-  const fingerprint=await sha(JSON.stringify([p.mode,p.model,p.prompt,p.n,p.size,fingerprints,keyHash,...(conversationId?[conversationId]:[])]));
+  const makeFingerprint=parts=>sha(JSON.stringify([p.mode,p.model,p.prompt,p.n,p.size,parts,keyHash,...(conversationId?[conversationId]:[])]));
+  const fingerprint=await makeFingerprint(fingerprints);
+  const legacyFingerprint=legacyFingerprints?await makeFingerprint(legacyFingerprints):null;
+  const sameSubmission=task=>task.fingerprint===fingerprint||legacyFingerprint&&task.fingerprint===legacyFingerprint;
   const existing=await one(env.DB,'SELECT * FROM tasks WHERE user_id=? AND idempotency_key=?',user.id,idem);
-  if(existing){await visibleTask(env,user,existing.id,workspace);assert(existing.fingerprint===fingerprint,'恢复原提交时，请保持原来的文字、参数和图片不变。',409);if(reusable(existing))return json({task:publicTask(existing)});}
+  if(existing){await visibleTask(env,user,existing.id,workspace);assert(sameSubmission(existing),'恢复原提交时，请保持原来的文字、参数和图片不变。',409);if(reusable(existing))return json({task:publicTask(existing)});}
   if(workspace==='canvas'&&!isToapis&&!video)assert(JITU_IMAGE_MODELS.includes(p.model),'请选择此节点支持的图片模型。',422);
   await rate(env.DB,`generate:${user.id}`,20,60);
   let task;
   await withStorageLock(env,user,async check=>{
    const current=await one(env.DB,'SELECT * FROM tasks WHERE user_id=? AND idempotency_key=?',user.id,idem);
-   if(current){await visibleTask(env,user,current.id,workspace);assert(current.fingerprint===fingerprint,'恢复原提交时，请保持原参数不变。',409);task=current;}
+   if(current){await visibleTask(env,user,current.id,workspace);assert(sameSubmission(current),'恢复原提交时，请保持原参数不变。',409);task=current;}
    const taskId=current?.id||uid();
    const target=current?.conversation_id||conversationId||taskId;
    const {conversation:chat,legacy}=await checkConversationTarget(env,user,workspace,target);
@@ -1432,11 +1442,11 @@ async function downloadVideo(env,user,workspace,id,req) {
  }
  if(!response.ok)await upstreamJSON(response,true);
  const type=response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
- if(type&&!['video/mp4','video/webm','video/quicktime','application/octet-stream'].includes(type)){
+ if(type&&!['video/mp4','video/webm','video/quicktime','video/3gpp','application/octet-stream'].includes(type)){
   await response.body?.cancel();
   throw new AppError('供应商未返回可播放的视频文件，请稍后重试。',502);
  }
- const ext=type==='video/webm'?'webm':type==='video/quicktime'?'mov':'mp4';
+ const ext=type==='video/webm'?'webm':type==='video/quicktime'?'mov':type==='video/3gpp'?'3gp':'mp4';
  const attachment=new URL(req.url).searchParams.has('download');
  headers.set('Content-Type',type?.startsWith('video/')?type:'video/mp4');
  headers.set('Content-Disposition',`${attachment?'attachment':'inline'}; filename="image-meow-${task.id}.${ext}"`);

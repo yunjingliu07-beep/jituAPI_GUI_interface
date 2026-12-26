@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {imageSizeLabel} from '../public/parameters.js';
+import {JITU_VIDEO_REFERENCE_FIELDS,videoDurationLabel} from '../public/providers.js';
 const source=await readFile(new URL('../public/app.js',import.meta.url),'utf8');
 const extract=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
 const mediaHelpers=extract('const videoMode=','function toast(');
@@ -77,7 +78,7 @@ test('saved results show 2k and 4k for older image tasks with no saved settings'
 
 test('video results use a native player and download link without requesting an image',()=>{
  const article=new Element();
- const context=vm.createContext({article,isCanvas:false,task:{...stored,mode:'video',size:'9:16',uiSettings:{videoSeconds:8}},apiProfiles:[],inputSnapshots:new Map(),runtime:()=>({}),icon:()=>'',modelName:s=>s,Date,continueConversation(){}});
+ const context=vm.createContext({article,isCanvas:false,task:{...stored,mode:'video',size:'9:16',uiSettings:{videoSeconds:8}},apiProfiles:[],inputSnapshots:new Map(),runtime:()=>({}),icon:()=>'',modelName:s=>s,Date,continueConversation(){},JITU_VIDEO_REFERENCE_FIELDS,videoDurationLabel});
  vm.runInContext(extract('const workspaceAPI','const $=')+mediaHelpers+extract('const esc=','const defaults=')+extract('function renderVideoTurn','function download(')+'renderTurn(task,article)',context);
  const response=article.querySelector('.turn-response');
  assert.match(article.innerHTML,/8 秒/);

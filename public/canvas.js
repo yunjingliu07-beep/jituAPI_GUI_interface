@@ -1,4 +1,5 @@
 import {canvasNodeWidth,mountGraph} from './graph.js';
+import {JITU_VIDEO_ACCEPT,jituReferenceFormat} from './providers.js';
 const $=s=>document.querySelector(s);
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
 const defaultView=()=>({x:32,y:32,zoom:1});
@@ -14,6 +15,7 @@ function button(label,fn,className){
 
 export function mountCanvas(app){
  const studio=$('#studio'),surface=$('#chat-scroll'),world=$('#messages'),panel=$('.composer-zone');
+ $('#board-files').accept=JITU_VIDEO_ACCEPT+',audio/webm';
  const boards=new Map(),pointers=new Map();
  let uploadPoint;
  let current,mode='select',gesture,pinch,adding=false,suppressClick=false,referenceVersion=0;
@@ -111,6 +113,10 @@ export function mountCanvas(app){
   if(asset.pending||asset.failed){
    const info=element('footer','',asset.failed||'正在上传…');el.append(info);
    if(asset.failed)info.append(button('重试上传',()=>upload(current,asset),'retry'));return;
+  }
+  if(asset.type.startsWith('application/')){
+   const link=element('a','asset-action','下载文档');link.href=url;link.download=asset.filename||asset.name;el.append(link);
+   return;
   }
   const video=asset.type.startsWith('video/'),audio=asset.type.startsWith('audio/'),media=element(video?'video':audio?'audio':'img');
   media.src=url;media.draggable=false;
@@ -218,10 +224,13 @@ export function mountCanvas(app){
  }
  function importFiles(files,p){
   if(!app.requireUser())return;const b=current;
-  [...files].forEach((file,i)=>{
-   const image=['image/png','image/jpeg','image/webp'].includes(file.type),video=['video/mp4','video/webm','audio/mpeg','audio/wav','audio/x-wav','audio/ogg','audio/mp4','audio/x-m4a','audio/webm'].includes(file.type);
+  [...files].forEach((input,i)=>{
+   const legacyAudio=['audio/x-wav','audio/x-m4a','audio/webm'].includes(input.type);
+   const format=jituReferenceFormat(input);
+   const file=format&&input.type!==format.type&&!legacyAudio?new File([input],input.name,{type:format.type}):input;
+   const image=file.type.startsWith('image/');
    const a={id:crypto.randomUUID(),type:file.type,name:file.name,file,x:p.x+i%3*282,y:p.y+Math.floor(i/3)*320,pending:true};b.assets.set(a.id,a);
-   if((!image&&!video)||file.size>(image?20:40)*1024*1024){a.failed='请使用 20 MiB 内的图片或 40 MiB 内的 MP4、WebM 视频或常见音频。';a.pending=false;draw();return;}
+   if((!format&&!legacyAudio)||file.size>(image?20:40)*1024*1024){a.failed='请选择支持的素材格式，图片限 20 MiB，其他素材限 40 MiB。';a.pending=false;draw();return;}
    upload(b,a);
   });
  }

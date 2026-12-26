@@ -1,11 +1,12 @@
-import {DEFAULT_TEXT_MAX_TOKENS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,applyModel,jituVideoModel,toapisModel} from './providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,applyModel,jituVideoModel,jituVideoRatioLabel,toapisModel,videoDurationLabel} from './providers.js';
 import {mountGraphNav} from './graph-nav.js';
 import {editAuxNode} from './node-assistant.js';
 import {openMediaTools} from './media-tools.js';
 import {mountPrompt} from './prompt-editor.js';
 import {imageResolutions,resolutionLabel} from './parameters.js';
+import {mountJituVideoOptions} from './jitu-video.js';
 
-const labels={text:'文本',image:'图片',video:'视频',audio:'音频',script:'脚本',group:'分组'};
+const labels={text:'文本',image:'图片',video:'视频',audio:'音频',file:'文档',script:'脚本',group:'分组'};
 const creatableKinds=['text','image','video'];
 const nodeWidth=310;
 const minNodeWidth=80;
@@ -21,6 +22,7 @@ const button=(text,action)=>{const item=el('button','',text);item.type='button';
 const isNode=key=>key.startsWith('node:');
 const valueOf=t=>'task:'+(t.idempotencyKey||t.id);
 const usesMediaPreview=(key,node)=>isNode(key)&&['image','video'].includes(node?.kind)&&!node.media&&!node.generatedFrom&&key!=='node:'+node.request;
+const assetKind=type=>type.startsWith('application/')?'file':type.split('/')[0];
 const validMedia=m=>m&&/^\/api\/(?:canvas\/[\da-f-]{36}\/[\da-f-]{36}|tasks\/[\da-f-]{36}\/(?:images\/\d+|references\/\d+|video))$/.test(m.url);
 const taskMedia=(t,index=0)=>t?.status==='succeeded'&&!t.deletedImages?.includes(index)?{url:'/api/tasks/'+t.id+(t.mode==='video'?'/video':'/images/'+index),type:t.mode==='video'?'video/mp4':t.savedImages?.find(file=>file.index===index)?.type||'image/png',name:t.prompt.slice(0,50)}:null;
 function normalizeMedia(input){if(!validMedia(input))throw Error('此素材暂时无法读取。');return input;}
@@ -80,7 +82,7 @@ export function mountGraph(h){
   const n=box(key);if(!n)return null;
   if(n.kind)return n;
   const asset=b().nodes.get(key)?.asset;
-  if(asset){const type=asset.type.split('/')[0];return {...n,kind:type,title:asset.name,prompt:'',inputs:[],media:{url:asset.url||'/api/canvas/'+b().thread.id+'/'+asset.id,type:asset.type,name:asset.filename||asset.name}};}
+  if(asset){const type=assetKind(asset.type);return {...n,kind:type,title:asset.name,prompt:'',inputs:[],media:{url:asset.url||'/api/canvas/'+b().thread.id+'/'+asset.id,type:asset.type,name:asset.filename||asset.name}};}
   const variant=variants.get(key);
   if(variant)return {...variant.data,...n};
   const t=legacyTasks.get(key);
@@ -120,7 +122,8 @@ export function mountGraph(h){
  function connectionError(from,to,provider){
   if(!from||from==='group'||to==='group')return '请连接创作节点。';
   if(to==='text'&&!['text','image'].includes(from))return '文本节点可连接文本和参考图。';
-  if(!['image','video'].includes(to)||to==='video'&&provider==='toapis')return;
+  if(from==='file'&&(to!=='video'||provider==='toapis'))return '文档素材可连接即图视频节点。';
+  if(to!=='image')return;
   if(from==='video')return '请先提取视频帧，再把帧图片连到生成节点。';
   if(from==='audio')return '音轨可以接入「合成视频与音轨」。';
  }
@@ -227,6 +230,7 @@ export function mountGraph(h){
   const provider=text?'toapis':video?settings.videoProvider:settings.imageProvider;
   const modelID=text?settings.textModel:video?settings.videoModel:settings.model;
   const model=provider==='toapis'?toapisModel(modelID,kind):null;
+  const jituVideo=video&&provider==='jitu';
   const panel=el('section','graph-editor');drawer=panel;
   panel.setAttribute('aria-label','生成编辑器');
   const events=new AbortController();editorEvents=events;
@@ -417,7 +421,7 @@ export function mountGraph(h){
   mention.setAttribute('aria-haspopup','listbox');mention.setAttribute('aria-expanded','false');
   toolBar.append(mention);
   toolBar.append(controls);
-  let updateRatioLabel=()=>{};
+  let updateRatioLabel=()=>{},updateAdvancedRatio=()=>{};
   function parameter(name,label,options,labelFor=String){
    const isRatio=name==='ratio'||name==='videoRatio';
    const toggle=button('',()=>{
@@ -430,6 +434,7 @@ export function mountGraph(h){
       if(name==='sourceModel'){changeEditorModel(key,kind,value);return;}
       settings[name]=value;setSettings(key,{[name]:value});update();
       if(name==='ratio')ratio.hidden=value!=='custom';
+      if(name==='videoRatio')updateAdvancedRatio(value);
       if(name==='videoInputMode'){close();active=key;editor(key,false);}
      }
     })));
@@ -470,9 +475,10 @@ export function mountGraph(h){
    const videoSpec=model||jituVideoModel(modelID);
    const adaptive=model?.adaptiveFrames&&settings.videoInputMode!=='reference';
    if(adaptive)controls.append(el('span','graph-provider-note','自适应比例'));
-   else parameter('videoRatio','比例',videoSpec?.ratios||['16:9','9:16']);
+   else parameter('videoRatio','比例',videoSpec?.ratios||['16:9','9:16'],jituVideo?jituVideoRatioLabel:String);
    const min=videoSpec?.minSeconds??4,max=videoSpec?.maxSeconds??10;
-   parameter('videoSeconds','时长',Array.from({length:max-min+1},(_,i)=>i+min),v=>v+' 秒');
+   const durations=Array.from({length:max-min+1},(_,i)=>i+min);
+   parameter('videoSeconds','时长',jituVideo?[0,...durations]:durations,videoDurationLabel);
    if(model){
     parameter('videoResolution','清晰度',model.resolutions);
     parameter('videoInputMode','参考方式',app.videoInputOptions(modelID),mode=>app.videoInputNames[mode]);
@@ -481,6 +487,18 @@ export function mountGraph(h){
    updateRatioLabel=parameter('ratio','比例',model?.ratios||['1:1','4:3','3:4','16:9','9:16','3:2','2:3','custom'],v=>v==='custom'?'自定义比例':v);
    if(!model||model.resolutions.length)parameter('resolution','清晰度',model?.resolutions||imageResolutions,resolutionLabel);
    if(!model)parameter('count','张数',Array.from({length:16},(_,i)=>i+1),v=>v+' 张');
+  }
+  let setCustomRatio;
+  if(jituVideo){
+   const advanced=el('details','jitu-video-options');
+   const fields=el('div');
+   advanced.append(el('summary','','即图高级设置'),fields);
+   advanced.open=settings.videoRatio==='custom';
+   setCustomRatio=mountJituVideoOptions(fields,settings,(name,value)=>{
+    settings[name]=value;setSettings(key,{[name]:value});
+   },{disabled:busy.has(key)});
+   updateAdvancedRatio=ratio=>{setCustomRatio(ratio);if(ratio==='custom')advanced.open=true;};
+   panel.append(advanced);
   }
   const profile=app.profileFor(provider);
   if(profile)panel.append(el('div','graph-provider-note','使用 '+profile.name));
@@ -621,7 +639,8 @@ export function mountGraph(h){
   }
   if(active===key&&drawer&&!drawer.hidden){if(focusPrompt)drawer.querySelector('.graph-editor-prompt').focus({preventScroll:true});return;}
   close();if(!b()?.nodes.has(key))return;const n=ensure(key);active=key;
-  if(['image','video','text'].includes(n.kind))editor(key,focusPrompt);
+  if(n.kind==='file'){const item=media(key);if(item)act(()=>downloadMedia(item))();}
+  else if(['image','video','text'].includes(n.kind))editor(key,focusPrompt);
   else if(n.kind==='group')groupMenu(key);else act(()=>aux(key))();
  }
  async function persistFile(board,file,point){
@@ -702,6 +721,7 @@ export function mountGraph(h){
  async function generate(key,produced){
   const board=b(),node=ensure(key),n=structuredClone(node),settings={...app.defaults(),...n.settings};
   const toapisVideo=n.kind==='video'&&settings.videoProvider==='toapis';
+  const jituVideo=n.kind==='video'&&settings.videoProvider==='jitu';
   const imageModel=n.kind==='image'&&settings.imageProvider==='toapis'?toapisModel(settings.model,'image'):null;
   const ownImage=ownReferenceImage(key,n);
   const resolve=src=>src===key?ownImage:taskMedia(produced?.get(src))||inputMedia(src);
@@ -717,18 +737,17 @@ export function mountGraph(h){
    images.set(item.url,{...item,name});
   }
   const sources=[...images.values()];
-  if(!toapisVideo&&refs.some(k=>['video','audio'].includes(record(k)?.kind)))throw Error('所选模型需要先从视频提取图片，或移除视频和音频连线。');
-  if(n.kind==='video'&&!toapisVideo&&sources.length>1)throw Error('当前视频模型只接收一张参考图，请移除多余连线。');
+  const disallowed=refs.map(k=>record(k)?.kind).find(kind=>connectionError(kind,n.kind,settings.videoProvider));
+  if(disallowed)throw Error(connectionError(disallowed,n.kind,settings.videoProvider));
   if(n.kind==='image'&&sources.length>(imageModel?.references||16))throw Error('参考图数量超过当前模型限制。');
-  if(toapisVideo){
-   for(const item of refs.map(resolve).filter(item=>item&&/^(video|audio)\//.test(item.type))){
+  if(toapisVideo||jituVideo){
+   for(const item of refs.map(resolve).filter(item=>item&&['video','audio','file'].includes(assetKind(item.type)))){
     if(!sources.some(source=>source.url===item.url))sources.push(item);
    }
   }
-  for(const k of refs){const src=record(k);if(['image','video','audio'].includes(src?.kind)&&!resolve(k))throw Error('请先生成上游节点「'+src.title+'」。');}
+  for(const k of refs){const src=record(k);if(['image','video','audio','file'].includes(src?.kind)&&!resolve(k))throw Error('请先生成上游节点「'+src.title+'」。');}
   const files=await Promise.all(sources.map(async m=>{normalizeMedia(m);const blob=await app.api(m.url,{blob:true});return new File([blob],m.name||'reference',{type:blob.type});}));
   if(!h.live(board)||b()!==board||box(key)?.hidden)throw Error('请在原画布中选择生成节点。');
-  if(!toapisVideo&&files.some(f=>f.size>(n.kind==='video'?5_000_000:20*1024*1024)))throw Error('参考图文件超过当前模型的大小限制。');
   const mask=maskFiles.get(key);
   if(mask&&!files.length)throw Error('局部编辑需要先连接一张参考图。');
   const id=crypto.randomUUID(),inline=usesMediaPreview(key,n)&&!n.request;
@@ -985,7 +1004,7 @@ export function mountGraph(h){
   if(n.kind==='group'){
    entry('整组执行',()=>runGroup(key));entry('保存为工作流',()=>storeLibrary('workflow',[key]));entry('解组',()=>ungroup(key));
   }else{
-   entry('编辑'+labels[n.kind],()=>inspect(key));
+   if(n.kind!=='file')entry('编辑'+labels[n.kind],()=>inspect(key));
    const m=media(key);
    if(validMedia(m))entry('下载',()=>downloadMedia(m));
    if(m?.type.startsWith('image/'))entry('图像编辑与宫格切分',()=>tools([key],'edit'));

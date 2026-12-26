@@ -99,4 +99,13 @@
 }
 
 .video-settings label[hidden]{display:none}
+.jitu-video-options{width:100%;font-size:.875rem;line-height:1.45}
+.jitu-video-options[hidden]{display:none}
+.jitu-video-options summary{width:fit-content;cursor:pointer;padding:.25rem 0}
+.jitu-video-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(11rem,100%),1fr));gap:.5rem .75rem;margin:.35rem 0}
+.jitu-video-fields label{display:grid;gap:.2rem;font-size:.875rem;min-width:0}
+.jitu-video-fields label[hidden]{display:none}
+.jitu-video-fields input,.jitu-video-fields textarea{width:100%;min-width:0;padding:.35rem .5rem;border:1px solid #d3dbcd;border-radius:.375rem;background:#f4f6f0;color:inherit;font:inherit}
+.jitu-video-fields textarea{min-height:3rem;resize:vertical}
+.jitu-video-options p{margin:.25rem 0;color:#5e6957;font-size:.8125rem}
 #key-form select{width:100%;padding:.65rem .75rem;border:1px solid #d3dbcd;border-radius:.5rem;background:#f4f6f0;color:inherit;font:inherit}

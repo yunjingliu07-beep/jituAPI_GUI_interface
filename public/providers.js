@@ -1,14 +1,75 @@
 export const PROVIDER_NAMES = {jitu:'即图',toapis:'ToAPIs'};
 export const JITU_IMAGE_MODELS = ['gpt-image-2.5-flare','gpt-image-2.6','gpt-image-2.6-flare','gpt-image-2.6-sunburst','gpt-image-1k-2k-4k-th','gpt-image-2.5-sunburst','gpt-image-2','gpt-image-2.5'];
-const jituVideoRatios = ['16:9','9:16'];
-const museVideo = {minSeconds:4,maxSeconds:10,ratios:jituVideoRatios,rate:3};
+export const JITU_VIDEO_RATIOS = ['','16:9','9:16','4:3','3:4','1:1','3:2','2:3','custom'];
+const museVideo = {minSeconds:1,maxSeconds:10,ratios:JITU_VIDEO_RATIOS,rate:3,promptLimit:4000};
 const jituVideoSpecs = {
  'muse-video':{...museVideo,label:'Muse Video'},
  'muse-video-cdn':{...museVideo,label:'Muse Video CDN',rate:4},
- 'muse2.0':{label:'Muse 2.0',minSeconds:1,maxSeconds:30,ratios:[...jituVideoRatios,'4:3','3:4','1:1','3:2','2:3'],rate:3,promptLimit:4000}
+ 'muse-video-flash':{...museVideo,label:'Muse Video Flash'},
+ 'muse2.0':{...museVideo,label:'Muse 2.0',maxSeconds:30}
 };
 export const JITU_VIDEO_MODELS = Object.keys(jituVideoSpecs);
 export const jituVideoModel = id => typeof id==='string'&&Object.hasOwn(jituVideoSpecs,id)?jituVideoSpecs[id]:null;
+export const JITU_VIDEO_UPLOAD_LIMIT = 16 * 1024 * 1024;
+export const JITU_VIDEO_REFERENCE_FIELDS = {
+ image:{field:'images',setting:'videoImageLinks',label:'图'},
+ video:{field:'videos',setting:'videoClipLinks',label:'视频'},
+ audio:{field:'audios',setting:'videoAudioLinks',label:'音频'},
+ file:{field:'files',setting:'videoFileLinks',label:'文档'}
+};
+const jituMediaFormats = {
+ jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',gif:'image/gif',webp:'image/webp',heic:'image/heic',heif:'image/heif',avif:'image/avif',
+ mp4:'video/mp4',mov:'video/quicktime',webm:'video/webm','3gp':'video/3gpp',
+ mp3:'audio/mpeg',wav:'audio/wav',m4a:'audio/mp4',ogg:'audio/ogg',flac:'audio/flac',aac:'audio/aac',opus:'audio/opus',
+ pdf:'application/pdf',doc:'application/msword',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+};
+const jituMediaTypes = new Set(Object.values(jituMediaFormats));
+export const JITU_VIDEO_ACCEPT = Object.keys(jituMediaFormats).map(ext=>'.'+ext).join(',');
+export function jituReferenceFormat(file) {
+ const extension=file.name?.split('.').at(-1)?.toLowerCase();
+ const knownExtension=extension&&Object.hasOwn(jituMediaFormats,extension)?jituMediaFormats[extension]:null;
+ const type=knownExtension||(jituMediaTypes.has(file.type)?file.type:null);
+ return type?{type,kind:type.startsWith('application/')?'file':type.split('/')[0]}:null;
+}
+export const jituVideoRatioLabel = value => value===''?'自动画幅':value==='custom'?'自定义画幅':value;
+export const videoDurationLabel = value => Number(value)===0?'自动时长':`${value} 秒`;
+const videoShortEdges = {HD:720,FHD:1080,'4K':2160,UHD:2160};
+const videoPair = value=>/^([1-9]\d{0,14})[x:]([1-9]\d{0,14})$/.exec(value)?.slice(1).map(Number);
+export function jituVideoDelivery({aspect_ratio='',resolution='',size=''}={}) {
+ if([aspect_ratio,resolution,size].some(value=>typeof value!=='string'||value.length>64))throw Error('请检查画幅、分辨率和交付尺寸。');
+ const ratio=aspect_ratio.trim();
+ const direction={横屏:1,竖屏:-1,方形:0};
+ const ratioPair=value=>videoPair(value.includes(':')?value:'');
+ const res=resolution.trim().replace(/[×X]/g,'x');
+ const output=size.trim().replace(/[×X]/g,'x');
+ const readPixels=value=>{
+  const pair=videoPair(value.includes('x')?value:'');
+  if(!pair||pair.some(n=>n%2||n>4096)||pair[0]*pair[1]>4096*2160)throw Error('宽高须为正偶数，最长边不超过 4096，总像素不超过 4096 × 2160。');
+  return pair;
+ };
+ const shortEdge=value=>{
+  const preset=Object.hasOwn(videoShortEdges,value.toUpperCase())?videoShortEdges[value.toUpperCase()]:null;
+  if(preset)return preset;
+  const match=/^([1-9]\d{0,3})p$/i.exec(value),edge=Number(match?.[1]);
+  if(edge>=2&&edge<=2160&&edge%2===0)return edge;
+  throw Error('分辨率请使用 720p、1080p、4K、HD、FHD、UHD、有效短边或宽 × 高。');
+ };
+ if(ratio&&!ratioPair(ratio)&&!Object.hasOwn(direction,ratio))throw Error('画幅请填写正整数比例，或使用横屏、竖屏、方形。');
+ const resolutions=[res,output].filter(Boolean).filter(value=>!value.includes(':'));
+ const sizePair=output.includes('x')?readPixels(output):null;
+ const smallSize=sizePair?.every(edge=>edge<64);
+ const pairs=[res.includes('x')?readPixels(res):null,smallSize?null:sizePair].filter(Boolean);
+ const edges=resolutions.filter(value=>!value.includes('x')).map(shortEdge);
+ if(res.includes(':')||output.includes(':')&&!ratioPair(output))throw Error('请填写有效的分辨率或交付尺寸。');
+ const ratios=[ratioPair(ratio),ratioPair(output),smallSize?sizePair:null,...pairs].filter(Boolean);
+ if(ratios.length>1&&ratios.some(([w,h])=>BigInt(w)*BigInt(ratios[0][1])!==BigInt(h)*BigInt(ratios[0][0]))||
+   Object.hasOwn(direction,ratio)&&ratios.some(([w,h])=>Math.sign(w-h)!==direction[ratio])||
+   pairs.length>1&&pairs.some(([w,h])=>w!==pairs[0][0]||h!==pairs[0][1])||
+   edges.some(edge=>edge!==edges[0])||pairs.length&&edges.length&&Math.min(...pairs[0])!==edges[0]){
+  throw Error('画幅、分辨率和交付尺寸须一致。');
+ }
+ return {...(ratio?{aspect_ratio:ratio}:{}),...(res?{resolution:res}:{}),...(output?{size:output}:{})};
+}
 const standardRatios = ['1:1','3:2','2:3','4:3','3:4','5:4','4:5','16:9','9:16','21:9'];
 const bananaRatios = ['auto',...standardRatios,'1:4','4:1','1:8','8:1'];
 const seedreamRatios = ['1:1','4:3','3:4','16:9','9:16','3:2','2:3','21:9'];
@@ -53,8 +114,8 @@ export function applyModel(settings,kind,provider,id) {
   const spec=model||jituVideoModel(id);
   return {
    videoProvider:provider,videoModel:id,
-   videoRatio:(spec?.ratios||jituVideoRatios).includes(settings.videoRatio)?settings.videoRatio:'16:9',
-   videoSeconds:Math.max(spec?.minSeconds??4,Math.min(spec?.maxSeconds??10,Number(settings.videoSeconds)||4)),
+   videoRatio:spec?.ratios.includes(settings.videoRatio)?settings.videoRatio:'16:9',
+   videoSeconds:!model&&Number(settings.videoSeconds)===0?0:Math.max(spec?.minSeconds??4,Math.min(spec?.maxSeconds??10,Number(settings.videoSeconds)||4)),
    videoResolution:model?.resolutions.includes(settings.videoResolution)?settings.videoResolution:model?.defaultResolution||model?.resolutions.at(-1)||'720p',
    videoInputMode:model?settings.videoInputMode||'reference':'reference'
   };

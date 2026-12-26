@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHandler,sha,syncPendingResults} from '../worker/core.js';
 import {localDB} from '../scripts/d1-local.mjs';
-import {mockBucket,PNG} from './fixtures.mjs';
+import {mockBucket} from './fixtures.mjs';
 import {applyModel} from '../public/providers.js';
 
 const origin='https://studio.example';
@@ -45,7 +45,7 @@ test('video uses the original key, continues after the image timeout and streams
   if(url.endsWith('/v1/videos')){
    assert.equal(opts.method,'POST');
    assert.equal(opts.headers['Idempotency-Key'],submittedId);
-   assert.deepEqual(JSON.parse(opts.body),{...videoInput,aspect_ratio:'16:9'});
+   assert.deepEqual(JSON.parse(opts.body),{model:videoInput.model,prompt:videoInput.prompt,duration:4,aspect_ratio:'16:9'});
    return Response.json({id:'video-123'},{status:202});
   }
   if(url.endsWith('/v1/videos/video-123')){
@@ -91,7 +91,7 @@ test('video uses the original key, continues after the image timeout and streams
  assert.equal((await (await app.request(taskPath)).json()).task.status,'expired');
 });
 
-test('video uses a single HTTPS link or a saved upload and validates video-specific parameters',async t=>{
+test('video accepts the previous client inputs and forwards the documented JSON fields',async t=>{
  const image=await readFile(new URL('../public/site-icon.png',import.meta.url));
  const requests=[];
  const app=await setup(t,(url,opts)=>{
@@ -104,7 +104,7 @@ test('video uses a single HTTPS link or a saved upload and validates video-speci
  assert.equal(created.status,202);
  const {task}=await created.json();
  assert.equal(task.uiSettings.videoReferenceURL,link);
- assert.deepEqual(requests[0],{...videoInput,model:'muse-video-cdn',seconds:'10',aspect_ratio:'9:16',input_reference:link});
+ assert.deepEqual(requests[0],{model:'muse-video-cdn',prompt:videoInput.prompt,duration:10,aspect_ratio:'9:16',images:[link]});
  const upload=(bytes)=>{
   const form=new FormData();
   for(const [name,value] of Object.entries(videoInput))form.set(name,value);
@@ -116,13 +116,13 @@ test('video uses a single HTTPS link or a saved upload and validates video-speci
  const uploaded=(await result.json()).task;
  assert.equal(uploaded.references.length,1);
  assert.equal(app.bucket.objects.size,1);
- assert.equal(requests[1].input_reference,'data:image/png;base64,'+image.toString('base64'));
+ assert.deepEqual(requests[1].images,['data:image/png;base64,'+image.toString('base64')]);
  const reference=await app.request('/api/tasks/'+uploaded.id+'/references/0');
  assert.deepEqual(Buffer.from(await reference.arrayBuffer()),image);
  for(const invalid of [
-  {...videoInput,seconds:4},{...videoInput,seconds:'11'},{...videoInput,aspect_ratio:'1:1'},
+  {...videoInput,duration:4.5},{...videoInput,seconds:'11'},{...videoInput,aspect_ratio:'0:1'},
   {...videoInput,model:'gpt-image-2.6'},{...videoInput,input_reference:[link]},
-  {...videoInput,input_reference:'https://images.example:8443/train.png'},upload(PNG)
+  {...videoInput,input_reference:'https://images.example:8443/train.png'},upload(Buffer.from('not a PNG'))
  ])assert.equal((await app.create(invalid)).status,400);
  assert.equal(requests.length,2);
 });
@@ -167,7 +167,7 @@ test('Muse 2.0 uses the documented duration and images fields and downloads thro
  assert.equal((await app.create(input)).status,202);
  assert.deepEqual(requests[2],{model,prompt:input.prompt,duration:30,aspect_ratio:'3:2'});
 
- for(const invalid of [{seconds:'0'},{seconds:'31'},{seconds:'3.5'},{prompt:'猫'.repeat(4001)},{aspect_ratio:'21:9'}]){
+ for(const invalid of [{seconds:'-1'},{seconds:'31'},{seconds:'3.5'},{prompt:'猫'.repeat(4001)},{aspect_ratio:'21:0'}]){
   assert.equal((await app.create({...input,...invalid})).status,400);
  }
  assert.equal(requests.length,3);
@@ -175,7 +175,56 @@ test('Muse 2.0 uses the documented duration and images fields and downloads thro
  assert.equal(applyModel(settings,'video','jitu',model).videoSeconds,30);
  assert.equal(applyModel(settings,'video','jitu',model).videoRatio,'3:2');
  assert.equal(applyModel(settings,'video','jitu','muse-video').videoSeconds,10);
- assert.equal(applyModel(settings,'video','jitu','muse-video').videoRatio,'16:9');
+ assert.equal(applyModel(settings,'video','jitu','muse-video').videoRatio,'3:2');
+});
+
+test('Muse Flash forwards all media groups and delivery settings, and validates them before submitting',async t=>{
+ const requests=[];
+ const app=await setup(t,(url,opts)=>{
+  assert(url.endsWith('/v1/videos'));
+  requests.push(JSON.parse(opts.body));
+  return Response.json({id:'video-flash-'+requests.length},{status:202});
+ });
+ const documentURL='https://media.example/notes.pdf';
+ const fields={model:'muse-video-flash',prompt:'[图1] [图2] [视频1] [音频1] [文档1] [文档2]',duration:0,
+  aspect_ratio:'9:16',resolution:'1080p',size:'1080×1920',extra:'固定机位',timeout:90,files:[documentURL]};
+ const image=await readFile(new URL('../public/site-icon.png',import.meta.url));
+ const form=new FormData();
+ for(const [name,value] of Object.entries(fields))form.set(name,Array.isArray(value)?JSON.stringify(value):String(value));
+ form.append('image',new File([image],'opening.png',{type:'image/png'}));
+ form.append('image',new File(['GIF89a'],'ending.gif',{type:'image/gif'}));
+ form.append('video',new File(['clip'],'shot.mov',{type:'video/quicktime'}));
+ form.append('audio',new File(['sound'],'sound.opus',{type:'application/octet-stream'}));
+ form.append('file',new File(['%PDF-1.7'],'script.pdf',{type:'application/pdf'}));
+ const res=await app.create(form);
+ assert.equal(res.status,202);
+ const {task}=await res.json();
+ assert.deepEqual(task.references.map(ref=>[ref.kind,ref.name]),[
+  ['image','opening.png'],['image','ending.gif'],['video','shot.mov'],['audio','sound.opus'],['file','script.pdf']
+ ]);
+ assert.equal(task.uiSettings.videoSeconds,0);
+ assert.equal(task.uiSettings.videoSize,'1080x1920');
+ assert.equal(task.uiSettings.videoJituResolution,'1080p');
+ assert.equal(task.uiSettings.videoTimeout,90);
+ assert.equal(task.uiSettings.videoFileLinks,documentURL);
+ assert.deepEqual(requests[0],{...fields,size:'1080x1920',
+  images:['data:image/png;base64,'+image.toString('base64'),'data:image/gif;base64,'+btoa('GIF89a')],
+  videos:['data:video/quicktime;base64,'+btoa('clip')],audios:['data:audio/opus;base64,'+btoa('sound')],
+  files:['data:application/pdf;base64,'+btoa('%PDF-1.7'),documentURL]
+ });
+ const reference=await app.request('/api/tasks/'+task.id+'/references/4');
+ assert.equal(reference.headers.get('content-type'),'application/pdf');
+ assert.equal(await reference.text(),'%PDF-1.7');
+ assert.equal((await app.create({prompt:'Only the prompt is required'})).status,202);
+ assert.deepEqual(requests[1],{model:'muse-video',prompt:'Only the prompt is required'});
+ assert.equal((await app.create({prompt:'Use the original direction',aspect_ratio:'竖屏',size:'20x40',resolution:'HD',timeout:0})).status,202);
+ assert.deepEqual(requests[2],{model:'muse-video',prompt:'Use the original direction',aspect_ratio:'竖屏',size:'20x40',resolution:'HD',timeout:0});
+ for(const invalid of [
+  {duration:11},{timeout:-1},{prompt:'猫'.repeat(4001)},{aspect_ratio:'16:9'},{resolution:'720p'},
+  {size:'4096x4096'},{size:'1081x1920'},{size:'1080x1920',resolution:'721p'},
+  {audios:'https://media.example/sound.wav'},{videos:['http://media.example/shot.mov']},{files:['https://127.0.0.1/file.pdf']}
+ ])assert.equal((await app.create({...fields,...invalid})).status,400);
+ assert.equal(requests.length,3);
 });
 
 test('concurrent and ambiguous video submissions never submit the same paid request twice',async t=>{
