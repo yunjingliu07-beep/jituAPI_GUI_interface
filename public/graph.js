@@ -4,7 +4,7 @@ import {editAuxNode} from './node-assistant.js';
 import {openMediaTools} from './media-tools.js';
 import {mountPrompt} from './prompt-editor.js';
 import {imageResolutions,resolutionLabel} from './parameters.js';
-import {mountJituVideoOptions} from './jitu-video.js';
+import {configureJituDuration,mountJituDeliveryControls,mountJituVideoOptions} from './jitu-video.js';
 
 const labels={text:'文本',image:'图片',video:'视频',audio:'音频',file:'文档',script:'脚本',group:'分组'};
 const creatableKinds=['text','image','video'];
@@ -471,14 +471,26 @@ export function mountGraph(h){
    });
    panel.append(options);
   }
+  let deliveryControls,updateVideoRatio=()=>{};
   if(video){
    const videoSpec=model||jituVideoModel(modelID);
+   if(jituVideo){
+    deliveryControls=el('div','jitu-delivery-controls');
+    controls.append(mountJituDeliveryControls(deliveryControls,settings,changes=>{
+     Object.assign(settings,changes);setSettings(key,changes);
+     if(changes.videoRatio!=null){updateVideoRatio();updateAdvancedRatio(changes.videoRatio,false);}
+    },{disabled:busy.has(key)}));
+    const duration=el('label','video-duration-field','时长（秒）'),input=el('input');
+    input.type='text';input.maxLength=3;input.disabled=busy.has(key);
+    configureJituDuration(input,settings,value=>{settings.videoSeconds=value;setSettings(key,{videoSeconds:value});});
+    duration.append(input);controls.append(duration);
+   }
    const adaptive=model?.adaptiveFrames&&settings.videoInputMode!=='reference';
    if(adaptive)controls.append(el('span','graph-provider-note','自适应比例'));
-   else parameter('videoRatio','比例',videoSpec?.ratios||['16:9','9:16'],jituVideo?jituVideoRatioLabel:String);
+   else updateVideoRatio=parameter('videoRatio','比例',videoSpec?.ratios||['16:9','9:16'],jituVideo?jituVideoRatioLabel:String);
    const min=videoSpec?.minSeconds??4,max=videoSpec?.maxSeconds??10;
    const durations=Array.from({length:max-min+1},(_,i)=>i+min);
-   parameter('videoSeconds','时长',jituVideo?[0,...durations]:durations,videoDurationLabel);
+   if(!jituVideo)parameter('videoSeconds','时长',durations,videoDurationLabel);
    if(model){
     parameter('videoResolution','清晰度',model.resolutions);
     parameter('videoInputMode','参考方式',app.videoInputOptions(modelID),mode=>app.videoInputNames[mode]);
@@ -497,7 +509,7 @@ export function mountGraph(h){
    setCustomRatio=mountJituVideoOptions(fields,settings,(name,value)=>{
     settings[name]=value;setSettings(key,{[name]:value});
    },{disabled:busy.has(key)});
-   updateAdvancedRatio=ratio=>{setCustomRatio(ratio);if(ratio==='custom')advanced.open=true;};
+   updateAdvancedRatio=(ratio,open=true)=>{setCustomRatio(ratio);if(open&&ratio==='custom')advanced.open=true;};
    panel.append(advanced);
   }
   const profile=app.profileFor(provider);
@@ -524,7 +536,8 @@ export function mountGraph(h){
    if(entries.length)showMenu(more,shortcuts?'快捷工具':'更多生成选项',entries,{focus:!shortcuts});
   }
   const run=button('生成'+labels[n.kind],act(()=>{
-   if(textOptions.every(input=>input.reportValidity()))return runNode(key);
+   const options=[...textOptions,...(deliveryControls?.querySelectorAll('input[required]')||[])];
+   if(options.every(input=>input.reportValidity()))return runNode(key);
   }));run.className='graph-primary';run.disabled=busy.has(key);
   toolBar.append(more,run);
   if(!text&&!video&&!model)panel.append(mask,maskLabel);

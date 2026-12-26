@@ -1,7 +1,7 @@
 import {JITU_IMAGE_MODELS,JITU_VIDEO_ACCEPT,JITU_VIDEO_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,PROVIDER_NAMES,applyModel,imageResolutionValue,jituReferenceFormat,jituVideoModel,jituVideoRatioLabel,toapisModel,toapisModels,videoDurationLabel} from '/providers.js';
 import {imageResolutions,imageSizeLabel,requestedSize,resolutionLabel} from '/parameters.js';
 import {mountActivity} from '/activity.js';
-import {checkJituVideoClips,jituVideoRequest,mountJituVideoOptions} from '/jitu-video.js';
+import {checkJituVideoClips,configureJituDuration,jituVideoRequest,jituVideoSeconds,mountJituDeliveryControls,mountJituVideoOptions} from '/jitu-video.js';
 const paths={keybox:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM14.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM12 10.5V17m0-3h3m-3 3h2',info:'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',panel:'M6.5 4h11a2.5 2.5 0 0 1 2.5 2.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11A2.5 2.5 0 0 1 6.5 4ZM9 4v16',plus:'M12 5v14M5 12h14',search:'M20 20l-5-5M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0',key:'M14 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM10 14l-7 7m3-3 2 2m0-4 2 2',more:'M5 12h.01M12 12h.01M19 12h.01',up:'m7 11 5-5 5 5M12 6v13',chevron:'m8 10 4 4 4-4',ratio:'M6.5 5h11a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9A2.5 2.5 0 0 1 6.5 5ZM8 2v6M2 9h6',image:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM3 16l6-6 6 7 3-3 3 4M15 7h.01',stack:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 10.5v-5A2.5 2.5 0 0 1 5.5 3ZM3 13v2.5A2.5 2.5 0 0 0 5.5 18h13a2.5 2.5 0 0 0 2.5-2.5V13M3 18v1.5A2.5 2.5 0 0 0 5.5 22h13a2.5 2.5 0 0 0 2.5-2.5V18',check:'m5 12 4 4L19 6',download:'M12 3v12m-5-5 5 5 5-5M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V17',copy:'M10.5 8h8a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5h-8A2.5 2.5 0 0 1 8 18.5v-8A2.5 2.5 0 0 1 10.5 8ZM16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8',refresh:'M20 8a8 8 0 1 0 0 8M20 3v5h-5',edit:'m14 4 6 6M3 21l5-1L21 7l-5-5L3 15Z',close:'m6 6 12 12M6 18 18 6'};
 const icon=(name)=>name==='cat'?'<img class="brand-logo" src="/site-icon.png?v=paw-20261020" alt="">':`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]||paths.image}"/></svg>`;
 function hydrate(root=document){root.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));}hydrate();
@@ -527,6 +527,8 @@ function renderSettings(){
  const multipleVideo=video&&(standard||Boolean(videoSpec));
  const provider=video?s.videoProvider:s.imageProvider;
  $('#video-settings').hidden=!video;
+ $('#video-controls').hidden=!video;
+ $('#generation-form').classList.toggle('video-composer',video);
  $('#reference-files').multiple=!video||multipleVideo;
  $('#reference-files').accept=standard?JITU_VIDEO_ACCEPT:multipleVideo?'image/png,image/jpeg,image/webp,video/mp4,video/quicktime,audio/mpeg,audio/wav,audio/x-wav':'image/png,image/jpeg,image/webp';
  $('#attach').ariaLabel=multipleVideo?'添加参考素材':'添加参考图片';
@@ -536,14 +538,26 @@ function renderSettings(){
  $('#mask-field').hidden=s.mode!=='mask';
  setSelect('#video-model',modelChoices('video'),modelID(s.videoProvider,s.videoModel),choiceName);
  const durations=Array.from({length:maxSeconds-minSeconds+1},(_,i)=>i+minSeconds);
- setSelect('#video-seconds',standard?[0,...durations]:durations,s.videoSeconds,videoDurationLabel);
+ setSelect('#video-seconds',durations,s.videoSeconds,videoDurationLabel);
+ $('#video-seconds-field').hidden=!videoSpec;
+ $('#jitu-duration-field').hidden=!standard;
+ const deliveryControls=$('#jitu-delivery-controls');
+ if(standard){
+  configureJituDuration($('#jitu-duration'),s,value=>{s.videoSeconds=value;updateSize();});
+  mountJituDeliveryControls(deliveryControls,s,changes=>{
+   Object.assign(s,changes);
+   if(changes.videoRatio==null)return;
+   $('#video-ratio').value=s.videoRatio;
+   updateJituRatio?.(s.videoRatio);
+  },{disabled:!!current().loadingInputs});
+ }else deliveryControls.replaceChildren();
  setSelect('#video-ratio',videoParameters?.ratios||['16:9','9:16'],s.videoRatio,standard?jituVideoRatioLabel:String);
  const advanced=$('#jitu-video-options'),advancedBody=advanced.querySelector('div');
  advanced.hidden=!standard;
  if(standard){
   updateJituRatio=mountJituVideoOptions(advancedBody,s,(key,value)=>{s[key]=value;},{disabled:!!current().loadingInputs});
   advanced.open=advanced.open||s.videoRatio==='custom';
- }
+ }else advancedBody.replaceChildren();
  setSelect('#video-resolution',videoSpec?.resolutions||[],s.videoResolution);
  setSelect('#video-input-mode',videoInputOptions(s.videoModel),s.videoInputMode,mode=>videoInputNames[mode]);
  $('#video-resolution-field').hidden=!videoSpec;
@@ -625,8 +639,10 @@ function updateSize(){
   indicator.title='费用以 ToAPIs 返回的结算金额为准。';
  }else if(video){
   const rate=jituVideoModel(settings.videoModel)?.rate??3;
-  const seconds=Number(settings.videoSeconds);
-  indicator.textContent=seconds?`标准价 ¥${(rate*seconds/100).toFixed(2)}`:`按 6 秒预占 ¥${(rate*6/100).toFixed(2)}`;
+  try{
+   const seconds=jituVideoSeconds(settings);
+   indicator.textContent=seconds?`标准价 ¥${(rate*seconds/100).toFixed(2)}`:`按 6 秒预占 ¥${(rate*6/100).toFixed(2)}`;
+  }catch{indicator.textContent=`请输入 1–${jituVideoModel(settings.videoModel)?.maxSeconds??10} 秒`; }
   indicator.title='标准渠道参考价格，实际费用以即图账户报价为准。';
  }else{
   indicator.removeAttribute('title');
@@ -649,6 +665,8 @@ function updateComposerState(){
  $('#generate').disabled=blocking;
  $('#generate').setAttribute('aria-label',requestLabel);
  for(const id of ['#video-model','#video-seconds','#video-resolution','#video-input-mode','#video-reference-url'])$(id).disabled=!!t.loadingInputs;
+ $('#jitu-duration').disabled=!!t.loadingInputs||!jituVideo(t.settings);
+ for(const field of $$('#jitu-delivery-controls select,#jitu-delivery-controls input'))field.disabled=!!t.loadingInputs;
  $('#video-ratio').disabled=!!t.loadingInputs||Boolean(t.settings.videoProvider==='toapis'&&toapisModel(t.settings.videoModel,'video')?.adaptiveFrames&&t.settings.videoInputMode!=='reference');
 
  $('#generate').title=t.loadingInputs?'正在恢复参考图':uncertain?'请先核对或恢复原提交':generating?'本轮完成后即可继续发送':requestLabel;

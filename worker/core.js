@@ -554,6 +554,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.27.2',date:'2026-12-27',title:'调整即图视频参数栏',
+ changes:['分辨率和交付尺寸移到模型旁边，可选择 720p、1080p、4K 的横屏或竖屏尺寸，也可输入自定义宽高。','即图视频时长改为手动输入秒数；留空使用自动时长。']
+},{
  version:'2026.12.27.1',date:'2026-12-27',title:'补齐即图 Muse 视频设置',
  changes:['新增 Muse Video Flash。四款即图视频模型均支持自动时长、自定义画幅、分辨率、交付尺寸、创作偏好和生成超时。','对话与画布支持为即图视频添加图片、视频、音频和文档参考。']
 },{

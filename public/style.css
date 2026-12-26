@@ -99,6 +99,17 @@
 }
 
 .video-settings label[hidden]{display:none}
+.video-composer .toolbar{flex-wrap:wrap;align-items:end}
+.video-controls{display:flex;flex:1 1 32rem;flex-wrap:wrap;align-items:start;gap:.4rem .55rem;min-width:0}
+.video-controls[hidden],.video-controls label[hidden],.video-delivery-field input[hidden]{display:none}
+.video-controls label,.video-delivery-field,.video-duration-field{display:grid;gap:.2rem;min-width:0;font-size:.875rem;color:#45523d}
+.video-model-field{max-width:12rem}
+.jitu-delivery-controls{display:contents}
+.video-controls select,.video-controls input,.jitu-delivery-controls :is(select,input),.video-duration-field input{min-height:2.2rem;max-width:100%;border:1px solid #d3dbcd;border-radius:.45rem;background:#f4f6f0;color:#26382f;font:inherit;padding:.3rem .45rem}
+.video-controls select,.jitu-delivery-controls select{appearance:none;padding-right:1.55rem;background-image:linear-gradient(45deg,transparent 50%,#52654a 50%),linear-gradient(135deg,#52654a 50%,transparent 50%);background-position:right .7rem center,right .45rem center;background-size:.25rem .25rem;background-repeat:no-repeat}
+.video-controls input,.jitu-delivery-controls input,.video-duration-field input{width:7.3rem}
+#jitu-duration,.video-duration-field input{width:4.65rem}
+@media(max-width:600px){.video-composer .video-controls{order:-1;flex-basis:100%}}
 .jitu-video-options{width:100%;font-size:.875rem;line-height:1.45}
 .jitu-video-options[hidden]{display:none}
 .jitu-video-options summary{width:fit-content;cursor:pointer;padding:.25rem 0}
