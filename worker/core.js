@@ -554,6 +554,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.27.4',date:'2026-12-27',title:'修复画布参考图引用',
+ changes:['点击生成编辑器的 @ 按钮可查看当前全部参考图，即使提示词里已有 @ 和正文。','在提示词中键入 @ 后，仍可按文件名或节点标题筛选参考图。']
+},{
  version:'2026.12.27.3',date:'2026-12-27',title:'简化即图视频参数',
  changes:['分辨率使用 720p、1080p、4K 等档位，画面方向由比例决定。','Muse 2.0 的时长可从 1–30 秒选择。画布生成编辑器的参数和操作按钮已对齐。']
 },{

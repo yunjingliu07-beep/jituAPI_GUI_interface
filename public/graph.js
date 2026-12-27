@@ -405,7 +405,7 @@ export function mountGraph(h){
    savePrompt();
   }
   function showAssets(selection,focus=false){
-   const query=selection.query.trim().toLocaleLowerCase();
+   const query=selection.query?.trim().toLocaleLowerCase()??'';
    const images=mentionImages(key);
    const entries=images.filter(item=>[item.name,item.title].some(s=>s.toLocaleLowerCase().includes(query)))
     .map(item=>({label:item.name,detail:item.name===item.title?'':item.title,image:item.url,apply:()=>pickImage(item,selection)}));
@@ -415,8 +415,11 @@ export function mountGraph(h){
    popup.images=JSON.stringify(images);
   }
   const mention=button('@',()=>{
-   if(popup?.trigger===mention){dismiss();return;}
-   showAssets(mentionAtCaret()||{...draft.selection(),query:''},true);
+   if(popup?.asset&&popup.selection.query==null){dismiss();return;}
+   const typed=mentionAtCaret();
+   // The toolbar opens the full list. Only consume a bare @ next to the caret.
+   const selection=typed?.query===''?{start:typed.start,end:typed.end}:draft.selection();
+   showAssets(selection,true);
   });
   mention.className='graph-mention';mention.title='引用参考图';mention.setAttribute('aria-label',mention.title);
   mention.setAttribute('aria-haspopup','listbox');mention.setAttribute('aria-expanded','false');
@@ -555,11 +558,14 @@ export function mountGraph(h){
   prompt.addEventListener('input',e=>{
    savePrompt();if(e.isComposing)return;
    const selection=mentionAtCaret();
-   if(selection&&(popup?.asset||e.data?.includes('@')||e.data?.includes('＠')))showAssets(selection);
+   if(selection&&(popup?.selection?.query!=null||/[@＠]/u.test(e.data??'')))showAssets(selection);
    else if(popup?.asset)dismiss();
    else if(!video&&!text&&draft.read().value.endsWith('/'))openTools(true);
   });
-  prompt.addEventListener('compositionend',()=>{const selection=mentionAtCaret();if(selection)showAssets(selection);});
+  prompt.addEventListener('compositionend',()=>{
+   const selection=mentionAtCaret();
+   if(selection&&(popup?.selection?.query!=null||selection.query===''))showAssets(selection);
+  });
   panel.addEventListener('keydown',e=>{
    if(e.isComposing)return;
    if(e.target===prompt&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();run.click();return;}
@@ -576,7 +582,11 @@ export function mountGraph(h){
    }
   });
   document.addEventListener('pointerdown',e=>{if(popup&&!menu.contains(e.target)&&!popup.trigger.contains(e.target)&&!(popup.asset&&e.target===prompt))dismiss();},{capture:true,signal:events.signal});
-  prompt.addEventListener('click',()=>{if(popup?.asset){const selection=mentionAtCaret();if(selection)showAssets(selection);else dismiss();}});
+  prompt.addEventListener('click',()=>{
+   if(!popup?.asset)return;
+   const selection=popup.selection.query==null?null:mentionAtCaret();
+   if(selection)showAssets(selection);else dismiss();
+  });
   (focusPrompt?prompt:b().nodes.get(key))?.focus({preventScroll:true});
  }
  function positionEditor(key,panel,head,dismiss,positionMenu){
