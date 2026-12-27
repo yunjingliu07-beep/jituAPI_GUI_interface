@@ -40,7 +40,7 @@ export function mountActivity({api,getUser,getEpoch,openDialog}){
     cell(row,item.model+' / '+({text:'文生图',edit:'图生图',mask:'局部编辑',video:'视频生成'}[item.mode]||item.mode));cell(row,item.requestedCount);
     const result=cell(row,(outcomes[item.outcome]||item.outcome)+(item.httpStatus?' · HTTP '+item.httpStatus:''));
     if(item.respondedAt){const note=document.createElement('small');note.textContent='响应 '+time(item.respondedAt);result.append(note);}
-    cell(row,statuses[item.taskStatus]||item.taskStatus);
+    cell(row,item.taskStatus==='timed_out'&&item.mode==='video'?'视频生成超时':statuses[item.taskStatus]||item.taskStatus);
     const id=cell(row,item.upstreamId||'未取得上游编号');const local=document.createElement('small');local.textContent='本站 '+item.taskId;id.append(local);
    }
    body.append(row);

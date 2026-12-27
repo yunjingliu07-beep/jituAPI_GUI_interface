@@ -868,12 +868,12 @@ export function mountGraph(h){
   try{for(const k of order){
    if(board!==b()||!h.live(board))throw Error('工作流已暂停，请返回原画布继续。');
    app.toast('正在执行 '+record(k).title);const job=await runNode(k,produced);
-   const deadline=Date.now()+40*60*1000;
    while(true){
     if(!h.live(board)||board!==b())throw Error('工作流已暂停，已提交的任务仍会继续。');
     const latest=task(job.idempotencyKey);
     if(latest?.status==='succeeded'){produced.set(k,latest);break;}
-    if(!latest||!['queued','running','submitting'].includes(latest.status)||Date.now()>deadline)throw Error(record(k).title+' 未完成，已停止后续步骤。');
+    if(latest?.status==='timed_out'||latest&&app.localTaskTimedOut(latest))throw Error(record(k).title+' 生成超时，已停止后续步骤。');
+    if(!latest||!['queued','running','submitting'].includes(latest.status))throw Error(record(k).title+' 未完成，已停止后续步骤。');
     await new Promise(resolve=>setTimeout(resolve,700));
    }
   }app.toast('整组执行完成');}finally{executing.delete(board);}

@@ -57,7 +57,7 @@ async function setup(t,upstream) {
  return {create,request,saveProfile,db,env,bucket};
 }
 
-test('video uses the original key, continues after the image timeout and streams private Range responses',async t=>{
+test('video uses the original key and streams private Range responses',async t=>{
  const mediaPath='/api/tasks/';
  let contentExpired=false,checks=0,submittedId;
  const app=await setup(t,(url,opts)=>{
@@ -90,7 +90,7 @@ test('video uses the original key, continues after the image timeout and streams
  assert.equal(task.uiSettings.videoSeconds,4);
  assert.equal(task.size,'16:9');
  assert.equal((await app.request(taskPath+'/video')).status,409);
- const past=Math.floor(Date.now()/1000)-1201;
+ const past=Math.floor(Date.now()/1000)-60;
  app.db.raw.prepare('UPDATE tasks SET created_at=?,updated_at=? WHERE id=?').run(past,past,task.id);
  assert.deepEqual(await syncPendingResults(app.env),{checked:1});
  const completed=await (await app.request(taskPath,{headers:{'X-API-Profile':otherProfile}})).json();
@@ -272,4 +272,41 @@ test('concurrent and ambiguous video submissions never submit the same paid requ
  assert.equal((await (await app.create(videoInput,{idem})).json()).task.id,result.id);
  assert.equal((await app.create({...videoInput,seconds:'8'},{idem})).status,409);
  assert.equal(submitted,1);
+});
+
+test('an unconfirmed Muse 2.0 submission expires and permits a new video in the same conversation',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1800000000000});
+ let submissions=0;
+ const app=await setup(t,(url,opts)=>{
+  assert(url.endsWith('/v1/videos'));
+  assert.equal(opts.method,'POST');
+  if(++submissions===1)throw new Error('upstream disconnected');
+  return Response.json({id:'next-video',status:'queued'});
+ });
+ const input={model:'muse2.0',prompt:'A toy train rolls by',duration:4};
+ const idem=crypto.randomUUID();
+ const {task}=await (await app.create(input,{idem})).json();
+ assert.equal(task.status,'unknown');
+ assert.equal(task.upstreamId,null);
+ const taskPath='/api/tasks/'+task.id;
+
+ t.mock.timers.setTime(Date.now()+1199000);
+ assert.equal((await (await app.request(taskPath)).json()).task.status,'unknown');
+ t.mock.timers.setTime(Date.now()+1000);
+ const expired=(await (await app.request(taskPath)).json()).task;
+ assert.equal(expired.status,'timed_out');
+ assert.match(expired.error,/视频生成超时/);
+ assert.equal(expired.idempotencyKey,idem);
+ const activity=app.db.raw.prepare('SELECT outcome,task_status FROM api_activity WHERE task_id=?').get(task.id);
+ assert.equal(activity.outcome,'unknown');
+ assert.equal(activity.task_status,'timed_out');
+ assert.equal((await (await app.create(input,{idem})).json()).task.status,'timed_out');
+ assert.equal(submissions,1);
+
+ const next=await app.create({...input,conversationId:task.conversationId,prompt:'The train goes uphill'});
+ assert.equal(next.status,202);
+ const {task:nextTask}=await next.json();
+ assert.equal(nextTask.conversationId,task.conversationId);
+ assert.equal(nextTask.upstreamId,'next-video');
+ assert.equal(submissions,2);
 });

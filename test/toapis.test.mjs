@@ -219,6 +219,41 @@ test('ToAPIs submits all media models and routes original task queries and downl
  assert.equal(posts.length,10);
 });
 
+test('late ToAPIs video and image replies cannot reopen timed out tasks',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1800000000000});
+ const pendingQueries=[];
+ let submitted=0,startQueries;
+ const bothQueriesStarted=new Promise(resolve=>{startQueries=resolve;});
+ const {save,request,db}=await setup(t,(url,options)=>{
+  if(options.method==='POST')return Response.json({id:'task-'+(++submitted),status:'pending'});
+  return new Promise(resolve=>{
+   pendingQueries.push(()=>resolve(Response.json({id:url.split('/').at(-1),status:'completed',result:{data:[{url:'https://media.example/result'}]}})));
+   if(pendingQueries.length===2)startQueries();
+  });
+ });
+ const profileId=await save('toapis');
+ const image={mode:'text',model:'gpt-image-2.6-sunburst',prompt:'A train',size:'1:1',n:1,uiSettings:{ratio:'1:1',resolution:1024}};
+ const model=toapisModels('video')[0],spec=TOAPIS_MODELS[model];
+ const video={model,prompt:'A train rolls by',seconds:String(spec.minSeconds),aspect_ratio:'16:9',uiSettings:{videoResolution:spec.resolutions[0]}};
+ const tasks=[];
+ for(const [path,body] of [['/api/tasks',image],['/api/tasks/videos',video]]){
+  const response=await request(path,{profileId,provider:'toapis',mark:crypto.randomUUID(),body});
+  assert.equal(response.status,202);
+  tasks.push((await response.json()).task);
+ }
+ t.mock.timers.setTime(Date.now()+1199000);
+ const reads=tasks.map(task=>request('/api/tasks/'+task.id,{profileId}));
+ await Promise.race([bothQueriesStarted,...reads.map(read=>read.then(response=>assert.fail('Returned before polling: '+response.status)))]);
+ t.mock.timers.setTime(Date.now()+1000);
+ pendingQueries.forEach(release=>release());
+ for(const read of reads){
+  const {task,result}=await (await read).json();
+  assert.equal(task.status,'timed_out');
+  assert.equal(result,undefined);
+  assert.equal(db.raw.prepare('SELECT status FROM tasks WHERE id=?').get(task.id).status,'timed_out');
+ }
+});
+
 test('an ambiguous ToAPIs submit is recovered by business ID without a duplicate paid request',async t=>{
  let calls=0,queried=0;
  const mark=crypto.randomUUID();

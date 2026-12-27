@@ -544,16 +544,29 @@ async function invitationAdmin(req,env,user,path){
 export const USER_STORAGE_LIMIT = 3_000_000_000;
 export const GENERATION_TIMEOUT_SECONDS = 20 * 60;
 const ACTIVE_TASK_STATUSES = ['submitting','unknown','queued','running'];
-export const GENERATION_TIMEOUT_MESSAGE = '生图超时：即图 API 超过 20 分钟未返回结果，已停止查询，本次任务已结束。你可以重新生图，或在当前会话继续创作。';
+const TIMEOUT_DETAILS = '20 分钟内未收到生成结果，工作室已结束这条任务。再次提交前，可在供应商后台核对原任务和扣费。';
+export const GENERATION_TIMEOUT_MESSAGE = '生图超时。'+TIMEOUT_DETAILS;
+const VIDEO_TIMEOUT_MESSAGE = '视频生成超时。'+TIMEOUT_DETAILS;
+const generationDeadline = task => (task.created_at+GENERATION_TIMEOUT_SECONDS)*1000;
+function generationRequestSignal(deadline){
+ const remaining=deadline-Date.now();
+ assert(remaining>0,'生成请求超过 20 分钟。',504);
+ return AbortSignal.timeout(Math.min(90000,remaining));
+}
 export async function expireTimedOutTasks(env,userId=null) {
  const time=now();
- return run(env.DB,`UPDATE tasks SET status='timed_out',error=?,updated_at=? WHERE provider='jitu' AND mode<>'video' AND status IN ('submitting','unknown','queued','running') AND created_at<=?${userId?' AND user_id=?':''}`,GENERATION_TIMEOUT_MESSAGE,time,time-GENERATION_TIMEOUT_SECONDS,...(userId?[userId]:[]));
+ return run(env.DB,`UPDATE tasks SET status='timed_out',error=CASE WHEN mode='video' THEN ? ELSE ? END,updated_at=?
+  WHERE status IN ('submitting','unknown','queued','running') AND created_at<=?${userId?' AND user_id=?':''}`,
+  VIDEO_TIMEOUT_MESSAGE,GENERATION_TIMEOUT_MESSAGE,time,time-GENERATION_TIMEOUT_SECONDS,...(userId?[userId]:[]));
 }
 async function accountStorageLimit(env,user) {
  const state=await one(env.DB,'SELECT limit_bytes FROM account_storage WHERE user_id=?',user.id);
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.27.5',date:'2026-12-27',title:'统一生成任务的超时时间',
+ changes:['即图和 ToAPIs 的图片、视频任务从创建起满 20 分钟仍未完成时，会停止查询并标记为超时。提交中、待核对、排队中和生成中的任务都适用。','超时记录会保留，同一个会话或画布可继续创作。']
+},{
  version:'2026.12.27.4',date:'2026-12-27',title:'修复画布参考图引用',
  changes:['点击生成编辑器的 @ 按钮可查看当前全部参考图，即使提示词里已有 @ 和正文。','在提示词中键入 @ 后，仍可按文件名或节点标题筛选参考图。']
 },{
@@ -1015,6 +1028,7 @@ async function readCanvasTextInput(req){
  return {input,files:form.getAll('image')};
 }
 async function generateCanvasText(req,env,user){
+ const deadline=Date.now()+GENERATION_TIMEOUT_SECONDS*1000;
  const {key,provider}=await requestKey(req,env,user);
  assert(provider==='toapis','生成文本需要使用 ToAPIs 密钥。',422);
  const {input,files}=await readCanvasTextInput(req);
@@ -1032,17 +1046,18 @@ async function generateCanvasText(req,env,user){
  const prompt=input.prompt.trim();
  let messageContent=prompt;
  if(files.length){
-  const {image}=await uploadToapisReferences(key,{referenceInputs:files.map(file=>({file,kind:'image'}))});
+  const {image}=await uploadToapisReferences(key,{referenceInputs:files.map(file=>({file,kind:'image'}))},deadline);
   messageContent=[{type:'text',text:prompt},...image.map(url=>({type:'image_url',image_url:{url}}))];
  }
  const response=await toapisFetch('/v1/chat/completions',key,{
-  method:'POST',headers:{'Content-Type':'application/json'},
+  method:'POST',headers:{'Content-Type':'application/json'},signal:generationRequestSignal(deadline),
   body:JSON.stringify({
    model:input.model,messages:[{role:'user',content:messageContent}],stream:false,
    [model.tokenParameter]:maxTokens,...(temperature===undefined?{}:{temperature})
   })
  });
  const data=await toapisJSON(response);
+ assert(Date.now()<deadline,'文本生成超过 20 分钟。',504);
  const content=data?.choices?.[0]?.message?.content;
  const text=typeof content==='string'?content:Array.isArray(content)?content.filter(part=>part?.type==='text').map(part=>part.text||'').join(''):'';
  assert(text.trim(),'ToAPIs 没有返回可展示的文本。',502);
@@ -1131,12 +1146,12 @@ async function readToapisInput(req,video){
 }
 const toapisTaskPath=(task,id)=>task.model==='midjourney'?'/v1/midjourney/'+encodeURIComponent(id):
  '/v1/'+(task.mode==='video'?'videos':'images')+'/generations/'+encodeURIComponent(id);
-async function uploadToapisReferences(key,input){
+async function uploadToapisReferences(key,input,deadline){
  const media={image:[],video:[],audio:[]};
  for(const {file,kind} of input.referenceInputs){
   const form=new FormData();
   form.set('file',file);
-  const result=await toapisJSON(await toapisFetch('/v1/uploads/'+kind+'s',key,{method:'POST',body:form}));
+  const result=await toapisJSON(await toapisFetch('/v1/uploads/'+kind+'s',key,{method:'POST',body:form,signal:generationRequestSignal(deadline)}));
   assert(result?.success!==false&&typeof result?.data?.url==='string','ToAPIs 没有返回可用的素材地址。',502);
   media[kind].push(safeImageURL(result.data.url).href);
  }
@@ -1253,10 +1268,13 @@ async function createTask(req,env,user,workspace,video=false) {
   }
   if(isToapis){
    try{
-    const media=await uploadToapisReferences(key,toapisInput);
+    const media=await uploadToapisReferences(key,toapisInput,generationDeadline(task));
     await visibleTask(env,user,task.id,workspace);
     forward=JSON.stringify(toapisPayload(toapisInput,media,idem));
    }catch(e){
+    await expireTimedOutTasks(env,user.id);
+    const latest=await visibleTask(env,user,task.id);
+    if(latest.status==='timed_out')return json({task:publicTask(latest)});
     await run(env.DB,"UPDATE tasks SET status='submitting',error=?,next_upstream_query=NULL WHERE id=? AND status='unknown' AND upstream_id IS NULL",storedError(e),task.id);
     throw e;
    }
@@ -1266,15 +1284,17 @@ async function createTask(req,env,user,workspace,video=false) {
   let data,responseStatus=null;
   try{
    const endpoint=isToapis?(video?'/v1/videos/generations':p.model==='midjourney'?'/v1/midjourney/generations/imagine':'/v1/images/generations'):video?'/v1/videos':p.mode==='text'?'/v1/images/generations':'/v1/images/edits';
-   const timeLeft=video||isToapis?90000:(task.created_at+GENERATION_TIMEOUT_SECONDS)*1000-Date.now();
-   const response=await (isToapis?toapisFetch:upstream)(endpoint,key,{method:'POST',headers:{...headers,'Idempotency-Key':idem},body:forward,signal:AbortSignal.timeout(Math.max(1,Math.min(90000,timeLeft)))});
+   const response=await (isToapis?toapisFetch:upstream)(endpoint,key,{method:'POST',headers:{...headers,'Idempotency-Key':idem},body:forward,signal:generationRequestSignal(generationDeadline(task))});
    responseStatus=response.status;data=await (isToapis?toapisJSON:upstreamJSON)(response,video);
    const id=data.id??data.jitu?.request_id;assert(id!=null&&/^[a-zA-Z0-9_-]{1,150}$/.test(String(id)),isToapis?TOAPIS_UNCONFIRMED:video?VIDEO_UNKNOWN:'生图服务未返回有效任务编号，请保留原提交并稍后核对。',502);
    const acceptedStatus=video||isToapis?videoStatus(data.status,'queued'):data.data?'succeeded':['queued','running','succeeded','failed','expired'].includes(data.status)?data.status:'queued';
    await run(env.DB,"UPDATE api_activity SET outcome='accepted',http_status=?,responded_at=?,upstream_id=?,task_status=COALESCE((SELECT status FROM tasks WHERE id=api_activity.task_id),?),updated_at=? WHERE id=?",responseStatus,now(),String(id),acceptedStatus,now(),activityId);
   }
-  catch(e){await expireTimedOutTasks(env,user.id);const latest=await visibleTask(env,user,task.id);if(latest.status==='timed_out')return json({task:publicTask(latest)});const ambiguous=!responseStatus||e.status>=500||responseStatus===429||(video||isToapis)&&responseStatus===409||(responseStatus>=200&&responseStatus<300);
+  catch(e){const ambiguous=!responseStatus||e.status>=500||responseStatus===429||(video||isToapis)&&responseStatus===409||(responseStatus>=200&&responseStatus<300);
    await run(env.DB,'UPDATE api_activity SET outcome=?,http_status=?,responded_at=?,updated_at=? WHERE id=?',ambiguous?'unknown':'rejected',responseStatus,now(),now(),activityId);
+   await expireTimedOutTasks(env,user.id);
+   const latest=await visibleTask(env,user,task.id);
+   if(latest.status==='timed_out')return json({task:publicTask(latest)});
    await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out' AND (?=0 OR upstream_id IS NULL)`,ambiguous?'unknown':'failed',(video||isToapis)&&ambiguous?(isToapis?TOAPIS_UNCONFIRMED:VIDEO_UNKNOWN):storedError(e),now(),task.id,isToapis?1:0);
    if((video||isToapis)&&ambiguous)return json({task:publicTask(await visibleTask(env,user,task.id))},202);
    throw e;
@@ -1287,19 +1307,23 @@ async function createTask(req,env,user,workspace,video=false) {
    const status=videoStatus(data.status,'queued');
    const media=status==='succeeded'?toapisMedia(data,task):[];
    const effective=status==='succeeded'&&!media.length?'running':status;
-   await run(env.DB,`UPDATE tasks SET upstream_id=?,status=?,error=?,updated_at=?,next_upstream_query=?,upstream_expires_at=?,upstream_media=?,upstream_billing=? WHERE id=? AND status='unknown'`,
-    String(upstreamID),effective,effective==='failed'?JSON.stringify(toapisError(data)):null,now(),now()+8,toapisExpiry(data),media.length?JSON.stringify(media):null,toapisBilling(data),task.id);
+   await run(env.DB,`UPDATE tasks SET upstream_id=?,status=?,error=?,updated_at=?,next_upstream_query=?,upstream_expires_at=?,upstream_media=?,upstream_billing=? WHERE id=? AND status='unknown' AND created_at>?`,
+    String(upstreamID),effective,effective==='failed'?JSON.stringify(toapisError(data)):null,now(),now()+8,toapisExpiry(data),media.length?JSON.stringify(media):null,toapisBilling(data),task.id,now()-GENERATION_TIMEOUT_SECONDS);
    return json({task:publicTask(await visibleTask(env,user,task.id))},202);
   }
   const status=video?videoStatus(data.status,'queued'):data.data?'succeeded':['queued','running','succeeded','failed','expired'].includes(data.status)?data.status:'queued';
   const error=status==='failed'?JSON.stringify((video?videoError:explainUpstreamError)(data)):video&&status==='unknown'?VIDEO_UNKNOWN:null;
-  await run(env.DB,`UPDATE tasks SET upstream_id=?,status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out'`,String(upstreamID),status,error,now(),task.id);
+  await run(env.DB,`UPDATE tasks SET upstream_id=?,status=?,error=?,updated_at=? WHERE id=? AND status<>'timed_out' AND created_at>?`,String(upstreamID),status,error,now(),task.id,now()-GENERATION_TIMEOUT_SECONDS);
   let saved=await visibleTask(env,user,task.id);
   if(video)return json({task:publicTask(saved)},202);
   if(saved.status==='succeeded'&&data.data)saved=await archiveTaskResult(env,user,saved,data);
   return json({task:publicTask(saved),result:saved.status==='succeeded'&&data.data?(saved.results_ready?savedResult(saved):removeDeletedImages(saved,data)):undefined},202);
 }
-export function publicTask(t) {if(t.provider!=='toapis'&&t.mode!=='video'&&ACTIVE_TASK_STATUSES.includes(t.status)&&t.created_at+GENERATION_TIMEOUT_SECONDS<=now())t={...t,status:'timed_out',error:GENERATION_TIMEOUT_MESSAGE};const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,provider:t.provider||'jitu',billing:t.upstream_billing?JSON.parse(t.upstream_billing):null,expiresAt:t.upstream_expires_at||null,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,deletedImages:t.deleted_result_mask?Array.from({length:t.result_count||t.count},(_,index)=>index).filter(index=>resultDeleted(t,index)):[],resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:isExpiredTask(t)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
+export function publicTask(t) {
+ if(ACTIVE_TASK_STATUSES.includes(t.status)&&generationDeadline(t)<=Date.now()){
+  t={...t,status:'timed_out',error:t.mode==='video'?VIDEO_TIMEOUT_MESSAGE:GENERATION_TIMEOUT_MESSAGE};
+ }
+ const errorInfo=readTaskError(t.error);let uiSettings=null;try{uiSettings=JSON.parse(t.ui_settings);}catch{}return {id:t.id,conversationId:t.conversation_id||t.id,uiSettings,provider:t.provider||'jitu',billing:t.upstream_billing?JSON.parse(t.upstream_billing):null,expiresAt:t.upstream_expires_at||null,apiProfileId:t.api_profile_id||null,references:(t.references_ready===0?[]:taskReferences(t)).map(({index,kind,name,type,size})=>({index,kind,name,type,size})),upstreamId:t.upstream_id,idempotencyKey:t.idempotency_key,mode:t.mode,prompt:t.prompt,model:t.model,size:t.size,n:t.count,savedImages:taskResults(t).filter(f=>f.ready).map(({index,type,size})=>({index,type,size})),resultCount:t.result_count||t.count,deletedImages:t.deleted_result_mask?Array.from({length:t.result_count||t.count},(_,index)=>index).filter(index=>resultDeleted(t,index)):[],resultsSaved:!!t.results_ready,saveError:t.result_error||null,status:isExpiredTask(t)?'expired':t.status,error:errorInfo?.reason||null,errorInfo,createdAt:t.created_at,updatedAt:t.updated_at,charged:t.charged,balance:t.balance};}
 function toapisExpiry(data){
  const value=Number(data?.expires_at);
  return Number.isSafeInteger(value)&&value>0?value:null;
@@ -1347,10 +1371,11 @@ async function toapisTaskResult(env,user,task,req,archive){
  const claimed=await one(env.DB,`UPDATE tasks SET next_upstream_query=? WHERE id=? AND status IN ('queued','running','unknown') AND COALESCE(next_upstream_query,0)<=? RETURNING id`,now()+8+Math.floor(Math.random()*3),id,now());
  if(!claimed)return {task:publicTask(await visibleTask(env,user,id))};
  const key=await taskKey(req,env,user,task);
- const response=await toapisFetch(toapisTaskPath(task,providerID),key);
+ const response=await toapisFetch(toapisTaskPath(task,providerID),key,{signal:generationRequestSignal(generationDeadline(task))});
  if(response.status===404&&!task.upstream_id){
   await response.body?.cancel();
-  await run(env.DB,'UPDATE tasks SET next_upstream_query=? WHERE id=?',now()+30,id);
+  await expireTimedOutTasks(env,user.id);
+  await run(env.DB,"UPDATE tasks SET next_upstream_query=? WHERE id=? AND status IN ('queued','running','unknown')",now()+30,id);
   return {task:publicTask(task)};
  }
  if(response.status===429||response.status===503){
@@ -1359,6 +1384,7 @@ async function toapisTaskResult(env,user,task,req,archive){
   await run(env.DB,'UPDATE tasks SET next_upstream_query=? WHERE id=?',now()+Math.max(15,Math.min(Number.isFinite(seconds)?seconds:0,86400)),id);
  }
  const data=await toapisJSON(response);
+ await expireTimedOutTasks(env,user.id);
  const status=videoStatus(data?.status);
  assert(status,'暂时无法识别 ToAPIs 任务状态，请稍后再查询。',502);
  const upstreamID=String(data.id||task.upstream_id||'');
@@ -1368,8 +1394,8 @@ async function toapisTaskResult(env,user,task,req,archive){
  const accepted=status==='succeeded'&&!media.length?'running':status;
  const error=accepted==='failed'?JSON.stringify(toapisError(data)):null;
  await run(env.DB,`UPDATE tasks SET upstream_id=?,status=?,error=?,updated_at=?,upstream_expires_at=COALESCE(?,upstream_expires_at),upstream_media=COALESCE(?,upstream_media),upstream_billing=COALESCE(?,upstream_billing)
-   WHERE id=? AND status IN ('queued','running','unknown') AND NOT(status='running' AND ?='queued')`,
- upstreamID,accepted,error,now(),toapisExpiry(data),media.length?JSON.stringify(media):null,toapisBilling(data),id,accepted);
+   WHERE id=? AND created_at>? AND status IN ('queued','running','unknown') AND NOT(status='running' AND ?='queued')`,
+ upstreamID,accepted,error,now(),toapisExpiry(data),media.length?JSON.stringify(media):null,toapisBilling(data),id,now()-GENERATION_TIMEOUT_SECONDS,accepted);
  task=await visibleTask(env,user,id);
  if(task.status==='succeeded')return toapisTaskResult(env,user,task,req,archive);
  return {task:publicTask(task)};
@@ -1397,24 +1423,34 @@ async function openToapisVideo(task,req){
 async function taskResult(env,user,id,req,workspace=null,{archive=true}={}) {
   await expireTimedOutTasks(env,user.id);
   const task=await visibleTask(env,user,id,workspace);
-  if(task.provider==='toapis')return await toapisTaskResult(env,user,task,req,archive);
-  if(task.mode==='video')return await videoTaskResult(env,user,task,req);
+  try {
+   if(task.provider==='toapis')return await toapisTaskResult(env,user,task,req,archive);
+   if(task.mode==='video')return await videoTaskResult(env,user,task,req);
+   return await imageTaskResult(env,user,task,req,archive);
+  } catch(e) {
+   if(ACTIVE_TASK_STATUSES.includes(task.status)&&generationDeadline(task)<=Date.now()){
+    await expireTimedOutTasks(env,user.id);
+    const latest=await visibleTask(env,user,id);
+    if(latest.status==='timed_out')return {task:publicTask(latest)};
+   }
+   throw e;
+  }
+}
+async function imageTaskResult(env,user,task,req,archive) {
+  const {id}=task;
   if(task.results_ready)return {task:publicTask(task),result:savedResult(task)};
   const partial=taskResults(task).some(f=>f.ready);
   if(partial&&!req.headers.get('x-api-profile')&&!req.headers.get('x-jitu-key'))return {task:publicTask(task),result:savedResult(task)};
   if(task.status==='timed_out'||!task.upstream_id)return {task:publicTask(task)};
   if(task.created_at+43200<now()){if(partial)return {task:publicTask(task),result:savedResult(task)};await run(env.DB,'UPDATE tasks SET status=?,updated_at=? WHERE id=?','expired',now(),task.id);return {task:publicTask({...task,status:'expired'})};}
   const key=await taskKey(req,env,user,task);
-  const remaining=(task.created_at+GENERATION_TIMEOUT_SECONDS)*1000-Date.now();
-  let data;
-  try{
-   data=await upstreamJSON(await upstream(`/v1/images/tasks/${encodeURIComponent(task.upstream_id)}`,key,ACTIVE_TASK_STATUSES.includes(task.status)?{signal:AbortSignal.timeout(Math.max(1,Math.min(90000,remaining)))}:{}));
-  }catch(e){await expireTimedOutTasks(env,user.id);const latest=await visibleTask(env,user,id);if(latest.status==='timed_out')return {task:publicTask(latest)};throw e;}
+  const options=ACTIVE_TASK_STATUSES.includes(task.status)?{signal:generationRequestSignal(generationDeadline(task))}:{};
+  const data=await upstreamJSON(await upstream(`/v1/images/tasks/${encodeURIComponent(task.upstream_id)}`,key,options));
   await expireTimedOutTasks(env,user.id);
   if((await visibleTask(env,user,id)).status==='timed_out')return {task:publicTask(await visibleTask(env,user,id))};
   assert(['queued','running','succeeded','failed','expired'].includes(data.status),'暂时无法识别生成状态，请稍后再查询。',502);
   const error=data.status==='failed'?JSON.stringify(explainUpstreamError(data)):null;
-  await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=?,charged=COALESCE(?,charged),balance=COALESCE(?,balance) WHERE id=? AND status<>'timed_out' AND results_ready=0 AND (status<>'succeeded' OR ?='succeeded')`,data.status,error,now(),data.result?.jitu?.charged??null,data.result?.jitu?.balance??null,task.id,data.status);
+  await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=?,charged=COALESCE(?,charged),balance=COALESCE(?,balance) WHERE id=? AND status<>'timed_out' AND results_ready=0 AND (status NOT IN ('submitting','unknown','queued','running') OR created_at>?) AND (status<>'succeeded' OR ?='succeeded')`,data.status,error,now(),data.result?.jitu?.charged??null,data.result?.jitu?.balance??null,task.id,now()-GENERATION_TIMEOUT_SECONDS,data.status);
   let saved=await visibleTask(env,user,id);
   if(archive&&saved.status==='succeeded'&&!saved.results_ready&&data.status==='succeeded')saved=await archiveTaskResult(env,user,saved,data.result);
   return {task:publicTask(saved),result:saved.status==='succeeded'?(saved.results_ready?savedResult(saved):removeDeletedImages(saved,data.result)||savedResult(saved)):undefined};
@@ -1422,13 +1458,14 @@ async function taskResult(env,user,id,req,workspace=null,{archive=true}={}) {
 async function videoTaskResult(env,user,task,req) {
  if(!task.upstream_id||!ACTIVE_TASK_STATUSES.includes(task.status))return {task:publicTask(task)};
  const key=await taskKey(req,env,user,task);
- const data=await upstreamJSON(await upstream(`/v1/videos/${encodeURIComponent(task.upstream_id)}`,key),true);
+ const data=await upstreamJSON(await upstream(`/v1/videos/${encodeURIComponent(task.upstream_id)}`,key,{signal:generationRequestSignal(generationDeadline(task))}),true);
+ await expireTimedOutTasks(env,user.id);
  const status=videoStatus(data.status);
  assert(status,'暂时无法识别视频生成状态，请稍后再查询。',502);
  const error=status==='failed'?JSON.stringify(videoError(data)):status==='unknown'?VIDEO_UNKNOWN:null;
  await run(env.DB,`UPDATE tasks SET status=?,error=?,updated_at=?,charged=COALESCE(?,charged),balance=COALESCE(?,balance)
-   WHERE id=? AND status IN ('queued','running','unknown') AND NOT(status='running' AND ?='queued')`,
-  status,error,now(),data.charged??data.jitu?.charged??null,data.balance??data.jitu?.balance??null,task.id,status);
+   WHERE id=? AND created_at>? AND status IN ('queued','running','unknown') AND NOT(status='running' AND ?='queued')`,
+  status,error,now(),data.charged??data.jitu?.charged??null,data.balance??data.jitu?.balance??null,task.id,now()-GENERATION_TIMEOUT_SECONDS,status);
  return {task:publicTask(await visibleTask(env,user,task.id))};
 }
 async function downloadVideo(env,user,workspace,id,req) {

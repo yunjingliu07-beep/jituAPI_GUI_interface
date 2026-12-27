@@ -35,13 +35,24 @@ test('20-minute deadline ends old queued, running, unknown and submitting tasks;
   assert.equal(mock.calls.length,calls);
   const next=await a.req('/api/tasks',{...input,conversationId:task.conversationId,prompt:'a new cat'});
   assert.equal(next.status,202);assert.equal((await next.json()).task.conversationId,task.conversationId);
-  for(const status of ['submitting','unknown','queued','running','succeeded','failed','expired']){
-   const id=crypto.randomUUID();
-   a.db.raw.prepare('INSERT INTO tasks(id,user_id,idempotency_key,fingerprint,mode,prompt,model,size,count,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(id,a.userId,id,'fp','text','old','model','1024x1024',1,status,Math.floor(Date.now()/1000)-1300,Math.floor(Date.now()/1000));
+  const statuses=['submitting','unknown','queued','running','succeeded','failed','expired'];
+  const oldTask=a.db.raw.prepare(`INSERT INTO tasks(id,user_id,idempotency_key,fingerprint,provider,mode,prompt,model,size,count,status,created_at,updated_at,upstream_id)
+   VALUES(?,?,?,?,?,?,'old','model','1024x1024',1,?,?,?,?)`);
+  for(const provider of ['jitu','toapis']){
+   for(const mode of ['text','edit','mask','video']){
+    for(const status of statuses){
+     const id=crypto.randomUUID(),time=Math.floor(Date.now()/1000);
+     oldTask.run(id,a.userId,id,'fp',provider,mode,status,time-1300,time,['submitting','unknown'].includes(status)?null:'upstream-'+id);
+    }
+   }
   }
   await maintainExistingStorage(a.env);
-  const statuses=a.db.raw.prepare("SELECT status FROM tasks WHERE prompt='old'").all().map(x=>x.status);
-  assert.deepEqual(statuses,['timed_out','timed_out','timed_out','timed_out','succeeded','failed','expired']);
+  for(const provider of ['jitu','toapis']){
+   for(const mode of ['text','edit','mask','video']){
+    const updated=a.db.raw.prepare("SELECT status FROM tasks WHERE prompt='old' AND provider=? AND mode=? ORDER BY rowid").all(provider,mode).map(row=>row.status);
+    assert.deepEqual(updated,['timed_out','timed_out','timed_out','timed_out','succeeded','failed','expired'],provider+' '+mode);
+   }
+  }
   assert.equal((await (await a.req('/api/tasks/'+task.id)).json()).task.status,'timed_out');
  }finally{mock.restore();a.db.raw.close();}
 });
