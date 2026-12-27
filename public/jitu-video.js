@@ -1,91 +1,68 @@
-import {JITU_VIDEO_RATIOS,JITU_VIDEO_REFERENCE_FIELDS,jituReferenceFormat,jituVideoDelivery,jituVideoModel} from './providers.js';
+import {JITU_VIDEO_REFERENCE_FIELDS,jituReferenceFormat,jituVideoDelivery,jituVideoModel,videoDurationLabel} from './providers.js';
 
-const deliveryPresets=[['720p',1280,720],['1080p',1920,1080],['4K',3840,2160]].flatMap(([label,w,h])=>[
- [`${w}x${h}`,`${label} 横屏`],[`${h}x${w}`,`${label} 竖屏`]
-]);
-const deliveryFields={videoJituResolution:{label:'分辨率',param:'resolution'},videoSize:{label:'交付尺寸',param:'size'}};
+const resolutionPresets=['720p','1080p','4K'];
 
 export function jituVideoSeconds(settings) {
  const max=jituVideoModel(settings.videoModel)?.maxSeconds??10;
  const value=String(settings.videoSeconds??'').trim();
  if(!value||value==='0')return 0;
- if(!/^\d+$/.test(value)||Number(value)<1||Number(value)>max)throw Error(`视频时长请输入 1–${max} 秒的整数，留空使用自动时长。`);
+ if(!/^\d+$/.test(value)||Number(value)<1||Number(value)>max)throw Error(`请选择 1–${max} 秒或自动时长。`);
  return Number(value);
 }
 
-export function configureJituDuration(input,settings,update) {
+export function configureJituDuration(select,settings,update) {
  const max=jituVideoModel(settings.videoModel)?.maxSeconds??10;
- input.inputMode='numeric';
- input.placeholder=`1–${max}`;
- input.title=`输入 1–${max} 秒，留空为自动时长`;
- input.value=Number(settings.videoSeconds)===0?'':settings.videoSeconds??'';
- input.oninput=()=>update(input.value);
+ const seconds=Array.from({length:max+1},(_,i)=>i);
+ select.setAttribute('aria-label','时长');
+ select.replaceChildren(...seconds.map(value=>new Option(videoDurationLabel(value),value)));
+ try{select.value=jituVideoSeconds(settings);}
+ catch{
+  const placeholder=new Option('选择时长','');placeholder.disabled=true;
+  select.prepend(placeholder);select.value='';
+ }
+ select.onchange=()=>update(Number(select.value));
 }
 
-export function jituDeliverySelection(settings,key,value) {
- const changes={[key]:value},param=deliveryFields[key].param;
- if(!value)return changes;
- try{changes[key]=jituVideoDelivery({[param]:value})[param]||'';}catch{return changes;}
- const dimensions=changes[key].match(/^(\d+)[x:](\d+)$/);
- if(dimensions){
-  const width=Number(dimensions[1]),height=Number(dimensions[2]);
-  let x=width,y=height;
-  while(y)[x,y]=[y,x%y];
-  const ratio=`${width/x}:${height/x}`;
-  const preset=JITU_VIDEO_RATIOS.includes(ratio);
-  changes.videoRatio=preset?ratio:'custom';
-  if(!preset)changes.videoCustomRatio=ratio;
- }
- const other=key==='videoSize'?'videoJituResolution':'videoSize';
- if(settings[other]){
-  try{jituVideoDelivery({[param]:changes[key],[deliveryFields[other].param]:settings[other]});}
-  catch{changes[other]='';}
- }
- return changes;
+function jituResolution(settings) {
+ const resolution=String(settings.videoJituResolution??'').trim();
+ const value=resolution||String(settings.videoSize??'').trim();
+ const dimensions=/^(\d+)\s*[xX×]\s*(\d+)$/.exec(value);
+ // Older drafts could store a ratio or pixels in the now-removed size field.
+ if(!resolution&&(value.includes(':')||dimensions&&dimensions.slice(1).every(edge=>Number(edge)<64)))return '';
+ const shortEdge=dimensions?`${Math.min(...dimensions.slice(1).map(Number))}p`:value;
+ return ({HD:'720p',FHD:'1080p',UHD:'4K','2160P':'4K'})[shortEdge.toUpperCase()]||shortEdge.toLowerCase().replace(/^4k$/,'4K');
 }
 
-export function mountJituDeliveryControls(root,settings,update,{disabled=false}={}) {
- const controls={};
- for(const [key,{label}] of Object.entries(deliveryFields)){
-  const field=document.createElement('label'),select=document.createElement('select'),custom=document.createElement('input');
-  field.className='video-delivery-field';field.textContent=label;
-  select.setAttribute('aria-label',label);
-  select.replaceChildren(new Option('自动',''),...deliveryPresets.map(([value,title])=>new Option(title,value)),new Option('自定义','custom'));
-  custom.type='text';custom.maxLength=64;custom.placeholder='如 1200×800';
-  custom.setAttribute('aria-label',`自定义${label}`);
-  const current=settings[key]||'';
-  select.value=!current||deliveryPresets.some(([value])=>value===current)?current:'custom';
-  if(select.value==='custom')custom.value=current;
-  const showCustom=()=>{custom.hidden=select.value!=='custom';custom.required=!custom.hidden;};
-  const commit=value=>{
-   const changes=jituDeliverySelection(settings,key,value);
-   update(changes);
-   for(const name of Object.keys(changes)){
-    if(name!==key&&controls[name])controls[name].reset();
-   }
-  };
-  select.onchange=()=>{
-   showCustom();
-   if(custom.hidden){custom.value='';commit(select.value);}
-   else{update({[key]:custom.value});custom.focus();}
-  };
-  custom.oninput=()=>update({[key]:custom.value});
-  custom.onchange=()=>commit(custom.value.trim());
-  custom.onkeydown=event=>{
-   if(event.key==='Enter'&&!event.isComposing){event.preventDefault();commit(custom.value.trim());}
-  };
-  select.disabled=custom.disabled=disabled;
-  controls[key]={field,reset:()=>{select.value='';custom.value='';showCustom();}};
-  showCustom();field.append(select,custom);
- }
- root.replaceChildren(...Object.values(controls).map(({field})=>field));
+export function mountJituResolution(root,settings,update,{disabled=false}={}) {
+ const field=document.createElement('label'),select=document.createElement('select'),custom=document.createElement('input');
+ root.classList.add('jitu-resolution-controls');
+ field.className='jitu-video-field';field.textContent='分辨率';
+ select.setAttribute('aria-label','分辨率');
+ select.replaceChildren(new Option('自动',''),...resolutionPresets.map(value=>new Option(value,value)),new Option('自定义','custom'));
+ custom.type='text';custom.maxLength=5;custom.placeholder='如 1440p';
+ custom.pattern='[0-9]{1,4}[pP]';
+ custom.setAttribute('aria-label','自定义分辨率');
+ const current=jituResolution(settings);
+ select.value=!current||resolutionPresets.includes(current)?current:'custom';
+ if(select.value==='custom')custom.value=current;
+ const showCustom=()=>{custom.hidden=select.value!=='custom';custom.required=!custom.hidden;};
+ const commit=value=>update({videoJituResolution:value,videoSize:''});
+ select.onchange=()=>{
+  showCustom();
+  commit(custom.hidden?select.value:custom.value);
+  if(!custom.hidden)custom.focus();
+ };
+ custom.oninput=()=>commit(custom.value);
+ select.disabled=custom.disabled=disabled;
+ showCustom();field.append(select);
+ root.replaceChildren(field,custom);
  return root;
 }
 
 export function jituVideoRequest(settings) {
  const delivery=jituVideoDelivery({
   aspect_ratio:settings.videoRatio==='custom'?settings.videoCustomRatio||'':settings.videoRatio||'',
-  resolution:settings.videoJituResolution||'',size:settings.videoSize||''
+  resolution:jituResolution(settings)
  });
  if(settings.videoRatio==='custom'&&!delivery.aspect_ratio)throw Error('请填写自定义画幅。');
  const timeout=settings.videoTimeout===''||settings.videoTimeout==null?undefined:Number(settings.videoTimeout);

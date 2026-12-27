@@ -554,6 +554,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.27.3',date:'2026-12-27',title:'简化即图视频参数',
+ changes:['分辨率使用 720p、1080p、4K 等档位，画面方向由比例决定。','Muse 2.0 的时长可从 1–30 秒选择。画布生成编辑器的参数和操作按钮已对齐。']
+},{
  version:'2026.12.27.2',date:'2026-12-27',title:'调整即图视频参数栏',
  changes:['分辨率和交付尺寸移到模型旁边，可选择 720p、1080p、4K 的横屏或竖屏尺寸，也可输入自定义宽高。','即图视频时长改为手动输入秒数；留空使用自动时长。']
 },{

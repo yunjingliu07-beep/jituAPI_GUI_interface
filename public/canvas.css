@@ -114,6 +114,10 @@
 .graph-editor-tools .graph-editor-more{width:36px;padding:0}
 .graph-editor-tools .graph-primary{margin-left:auto;background:#315c46;border-color:#315c46;color:#fff;font-weight:600}
 .graph-editor-tools .graph-primary:hover{background:#244b36}
+.graph-jitu-video-tools,.graph-jitu-video-tools .graph-controls{align-items:end}
+.graph-jitu-video-tools .graph-mention{line-height:1}
+.graph-jitu-video-tools .graph-model-parameter{max-width:9rem}
+.graph-video-duration select{width:5.75rem}
 .graph-parameter{max-width:100%}
 .graph-parameter-value{overflow:hidden;text-overflow:ellipsis}
 .graph-parameter-icon{display:grid;place-items:center;color:#51645a}
@@ -147,7 +151,7 @@
  .graph-editor-prompt{min-height:60px;height:18dvh}
  .graph-reference,.graph-reference-add{width:45px;height:45px}
 }
-@media(pointer:coarse){.graph-editor-tools button,.graph-menu-item{min-height:42px}}
+@media(pointer:coarse){.graph-editor-tools button,.graph-menu-item,.graph-jitu-video-tools :is(select,input){min-height:42px}}
 .graph-pan,.graph-pan .node{cursor:grab!important}
 #board-status{left:62px}
 .graph-picking{cursor:crosshair!important}.graph-picking .node{cursor:crosshair}

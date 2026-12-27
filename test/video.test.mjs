@@ -5,23 +5,28 @@ import {createHandler,sha,syncPendingResults} from '../worker/core.js';
 import {localDB} from '../scripts/d1-local.mjs';
 import {mockBucket} from './fixtures.mjs';
 import {applyModel} from '../public/providers.js';
-import {jituDeliverySelection,jituVideoRequest,jituVideoSeconds} from '../public/jitu-video.js';
+import {jituVideoRequest,jituVideoSeconds} from '../public/jitu-video.js';
 
 const origin='https://studio.example';
 const key='sk-jitu-video-test-original';
 const videoInput={model:'muse-video',prompt:'A toy train rolls by',seconds:'4'};
 const createPath='/api/tasks/videos';
 
-test('Jitu video presets and custom dimensions keep delivery and duration settings valid',()=>{
- const settings={videoModel:'muse2.0',videoSeconds:'30',videoRatio:'16:9',videoJituResolution:'1920x1080'};
- Object.assign(settings,jituDeliverySelection(settings,'videoSize','1080x1920'));
- assert.deepEqual(jituVideoRequest(settings),{duration:30,aspect_ratio:'9:16',size:'1080x1920'});
- Object.assign(settings,jituDeliverySelection(settings,'videoJituResolution','1080×1920'));
- assert.deepEqual(jituVideoRequest(settings),{duration:30,aspect_ratio:'9:16',resolution:'1080x1920',size:'1080x1920'});
- Object.assign(settings,jituDeliverySelection(settings,'videoSize','1200×800'));
- assert.deepEqual(jituVideoRequest(settings),{duration:30,aspect_ratio:'3:2',size:'1200x800'});
+test('Jitu resolution and ratio are independent, including when reusing older drafts',()=>{
+ const settings={videoModel:'muse2.0',videoSeconds:'30',videoRatio:'9:16',videoJituResolution:'1080p'};
+ assert.deepEqual(jituVideoRequest(settings),{duration:30,aspect_ratio:'9:16',resolution:'1080p'});
+ assert.deepEqual(jituVideoRequest({...settings,videoRatio:'1:1',videoJituResolution:'800p'}),{duration:30,aspect_ratio:'1:1',resolution:'800p'});
+ assert.deepEqual(jituVideoRequest({...settings,videoJituResolution:'1920×1080',videoSize:'1920x1080'}),jituVideoRequest(settings));
+ assert.deepEqual(jituVideoRequest({...settings,videoJituResolution:'',videoSize:'1080x1920'}),jituVideoRequest(settings));
+ assert.deepEqual(jituVideoRequest({...settings,videoJituResolution:'',videoSize:'9:16'}),{duration:30,aspect_ratio:'9:16'});
+ assert.throws(()=>jituVideoRequest({...settings,videoJituResolution:'801p'}),/分辨率/);
+});
+
+test('Jitu video duration supports automatic, endpoints and per-model limits',()=>{
+ const settings={videoModel:'muse2.0',videoSeconds:'30'};
  assert.equal(jituVideoSeconds({...settings,videoSeconds:''}),0);
  assert.equal(jituVideoSeconds({...settings,videoSeconds:'1'}),1);
+ assert.equal(jituVideoSeconds(settings),30);
  assert.equal(jituVideoSeconds({...settings,videoModel:'muse-video',videoSeconds:'10'}),10);
  for(const value of ['31','2.5','-1','1e1'])assert.throws(()=>jituVideoSeconds({...settings,videoSeconds:value}),/1–30 秒/);
  assert.throws(()=>jituVideoSeconds({...settings,videoModel:'muse-video-flash',videoSeconds:'11'}),/1–10 秒/);
