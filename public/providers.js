@@ -94,6 +94,7 @@ export const TOAPIS_MODELS = {
  'seedance-2-5-flash':{...video,label:'Seedance 2.5 Flash',minSeconds:4,maxSeconds:30,adaptiveFrames:true},
  'magi-2':{...video,label:'MAGI-2',minSeconds:4,maxSeconds:30,ratios:videoRatios,resolutions:['1080p']},
  'seedance-2-mini':{...video,label:'Seedance 2 Mini',minSeconds:4,maxSeconds:15,references:9,videoReferences:3,audioReferences:3},
+ 'muse-video-2':{...video,label:'Muse Video 2',minSeconds:4,maxSeconds:30,ratios:[...videoRatios,'3:2','2:3'],resolutions:['720p'],references:20},
  'happywan':{...video,label:'HappyWan',minSeconds:2,maxSeconds:45,resolutions:['480p','720p','1080p'],references:50,videoReferences:10,audioReferences:10,defaultResolution:'1080p'}
 };
 export function toapisModel(id,kind) {

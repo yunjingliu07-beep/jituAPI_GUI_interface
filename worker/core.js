@@ -564,6 +564,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.27.6',date:'2026-12-27',title:'新增 ToAPIs Muse Video 2',
+ changes:['聊天和画布的视频模型菜单新增 ToAPIs：Muse Video 2。支持 720p、4–30 秒视频，可使用提示词、参考素材、首帧或首尾帧。']
+},{
  version:'2026.12.27.5',date:'2026-12-27',title:'统一生成任务的超时时间',
  changes:['即图和 ToAPIs 的图片、视频任务从创建起满 20 分钟仍未完成时，会停止查询并标记为超时。提交中、待核对、排队中和生成中的任务都适用。','超时记录会保留，同一个会话或画布可继续创作。']
 },{
@@ -1168,7 +1171,14 @@ function toapisPayload(input,media,idem){
  }
  const {videoInputMode}=JSON.parse(input.uiSettings);
  const frames=videoInputMode!=='reference';
- if(model==='magi-2'){
+ if(model==='muse-video-2'){
+  if(frames){
+   payload.first_frame_image=media.image[0];
+   if(videoInputMode==='both')payload.last_frame_image=media.image[1];
+  }else if(media.image.length)payload.image_urls=media.image;
+  if(media.video.length)payload.video_urls=media.video;
+  if(media.audio.length)payload.audio_urls=media.audio;
+ }else if(model==='magi-2'){
   payload.video_generation_mode=frames?'first_frame_image_to_video':Object.values(media).some(list=>list.length)?'reference_to_video':'text_to_video';
   if(media.image.length)payload.image_urls=frames?media.image.slice(0,1):media.image;
   if(videoInputMode==='both')payload.last_frame_url=media.image[1];

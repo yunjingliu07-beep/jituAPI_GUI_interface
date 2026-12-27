@@ -216,7 +216,59 @@ test('ToAPIs submits all media models and routes original task queries and downl
   assert.equal(download.status,206);
   assert.equal(await download.text(),'clip');
  }
- assert.equal(posts.length,10);
+ assert.equal(posts.length,toapisModels('image').length+toapisModels('video').length);
+});
+
+test('ToAPIs Muse Video 2 sends ordered references and keyframes using its own request fields',async t=>{
+ const posts=[],host='https://media.example.com',model='muse-video-2';
+ const {save,request}=await setup(t,(url,opts)=>{
+  assert.equal(opts.headers.Authorization,'Bearer '+key);
+  if(url===toapis+'/v1/models?type=video')return Response.json({data:[{id:model}]});
+  if(url.startsWith(toapis+'/v1/uploads/')){
+   return Response.json({success:true,data:{url:host+'/'+opts.body.get('file').name}});
+  }
+  assert.equal(url,toapis+'/v1/videos/generations');
+  posts.push(JSON.parse(opts.body));
+  return Response.json({id:'muse-'+posts.length,status:'pending'},{status:202});
+ });
+ const profileId=await save('toapis');
+ const available=await (await request('/api/models?type=video',{profileId})).json();
+ assert.deepEqual(available.models,[{id:model}]);
+ const submit=body=>request('/api/tasks/videos',{body,profileId,provider:'toapis',mark:crypto.randomUUID()});
+ function form(mode,count,withMedia=false,seconds=30,resolution='720p'){
+  const data=new FormData();
+  data.set('model',model);
+  data.set('prompt','让画面从山谷移向远处的城市');
+  data.set('seconds',String(seconds));
+  data.set('aspect_ratio','16:9');
+  data.set('uiSettings',JSON.stringify({videoResolution:resolution,videoInputMode:mode}));
+  for(let i=1;i<=count;i++)data.append('image',new File([PNG],`reference-${i}.png`,{type:'image/png'}));
+  if(withMedia){
+   data.append('video',new File(['clip'],'clip.mp4',{type:'video/mp4'}));
+   data.append('audio',new File(['audio'],'sound.wav',{type:'audio/wav'}));
+  }
+  return data;
+ }
+ const result=await submit(form('reference',20,true));
+ assert.equal(result.status,202);
+ assert.equal((await result.json()).task.references.length,22);
+ const {model:sentModel,duration,resolution,aspect_ratio,image_urls,video_urls,audio_urls,image_with_roles}=posts[0];
+ assert.deepEqual({sentModel,duration,resolution,aspect_ratio},{sentModel:model,duration:30,resolution:'720p',aspect_ratio:'16:9'});
+ assert.deepEqual(image_urls,Array.from({length:20},(_,i)=>`${host}/reference-${i+1}.png`));
+ assert.deepEqual(video_urls,[host+'/clip.mp4']);
+ assert.deepEqual(audio_urls,[host+'/sound.wav']);
+ assert.equal(image_with_roles,undefined);
+ for(const [mode,count] of [['first',1],['both',2]]){
+  assert.equal((await submit(form(mode,count))).status,202);
+  const payload=posts.at(-1);
+  assert.equal(payload.first_frame_image,host+'/reference-1.png');
+  assert.equal(payload.last_frame_image,count===2?host+'/reference-2.png':undefined);
+  assert.equal(payload.image_urls,undefined);
+ }
+ for(const invalid of [form('reference',21),form('last',1),form('reference',0,false,31),form('reference',0,false,4,'1080p')]){
+  assert.equal((await submit(invalid)).status,400);
+ }
+ assert.equal(posts.length,3);
 });
 
 test('late ToAPIs video and image replies cannot reopen timed out tasks',async t=>{
