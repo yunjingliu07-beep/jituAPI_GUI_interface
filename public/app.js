@@ -1,7 +1,8 @@
-import {JITU_IMAGE_MODELS,JITU_VIDEO_ACCEPT,JITU_VIDEO_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,PROVIDER_NAMES,applyModel,imageResolutionValue,jituReferenceFormat,jituVideoModel,jituVideoRatioLabel,toapisModel,toapisModels,videoDurationLabel} from '/providers.js';
+import {JITU_IMAGE_MODELS,JITU_VIDEO_ACCEPT,JITU_VIDEO_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,PROVIDER_NAMES,applyModel,imageResolutionValue,isNanoBanana3,isNanoBananaVector,jituReferenceFormat,jituVideoModel,jituVideoRatioLabel,nanoBananaResolutions,nanoBananaTask,nanoBananaTasks,toapisModel,toapisModels,videoDurationLabel} from '/providers.js';
 import {imageResolutions,imageSizeLabel,requestedSize,resolutionLabel} from '/parameters.js';
 import {mountActivity} from '/activity.js';
 import {checkJituVideoClips,configureJituDuration,jituVideoRequest,jituVideoSeconds,mountJituResolution,mountJituVideoOptions} from '/jitu-video.js';
+import {mountNanoBananaOptions} from '/nano-banana.js';
 const paths={keybox:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM14.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM12 10.5V17m0-3h3m-3 3h2',info:'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',panel:'M6.5 4h11a2.5 2.5 0 0 1 2.5 2.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11A2.5 2.5 0 0 1 6.5 4ZM9 4v16',plus:'M12 5v14M5 12h14',search:'M20 20l-5-5M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0',key:'M14 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM10 14l-7 7m3-3 2 2m0-4 2 2',more:'M5 12h.01M12 12h.01M19 12h.01',up:'m7 11 5-5 5 5M12 6v13',chevron:'m8 10 4 4 4-4',ratio:'M6.5 5h11a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9A2.5 2.5 0 0 1 6.5 5ZM8 2v6M2 9h6',image:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM3 16l6-6 6 7 3-3 3 4M15 7h.01',stack:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 10.5v-5A2.5 2.5 0 0 1 5.5 3ZM3 13v2.5A2.5 2.5 0 0 0 5.5 18h13a2.5 2.5 0 0 0 2.5-2.5V13M3 18v1.5A2.5 2.5 0 0 0 5.5 22h13a2.5 2.5 0 0 0 2.5-2.5V18',check:'m5 12 4 4L19 6',download:'M12 3v12m-5-5 5 5 5-5M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V17',copy:'M10.5 8h8a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5h-8A2.5 2.5 0 0 1 8 18.5v-8A2.5 2.5 0 0 1 10.5 8ZM16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8',refresh:'M20 8a8 8 0 1 0 0 8M20 3v5h-5',edit:'m14 4 6 6M3 21l5-1L21 7l-5-5L3 15Z',close:'m6 6 12 12M6 18 18 6'};
 const icon=(name)=>name==='cat'?'<img class="brand-logo" src="/site-icon.png?v=paw-20261020" alt="">':`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]||paths.image}"/></svg>`;
 function hydrate(root=document){root.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));}hydrate();
@@ -12,8 +13,13 @@ const workspaceAPI = path => !isCanvas && /^\/api\/(?:conversations|tasks)(?:\/|
  ? path.replace('/api/', '/api/workspaces/chat/')
  : path;
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const nanoOptions=document.createElement('details'),nanoFields=document.createElement('div');
+nanoOptions.className='nano-banana-options';nanoOptions.hidden=true;
+const nanoSummary=document.createElement('summary');nanoSummary.textContent='Nano Banana 3 设置';
+nanoOptions.append(nanoSummary,nanoFields);$('#attachments').before(nanoOptions);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const defaults=()=>({imageProvider:'jitu',videoProvider:'jitu',textModel:'gpt-6.2-sol',videoResolution:'720p',videoInputMode:'reference',model:'gpt-image-2.5-flare',ratio:'1:1',customRatioWidth:16,customRatioHeight:9,resolution:1024,count:1,mode:'text',videoModel:'muse-video',videoSeconds:4,videoRatio:'16:9'});
+const taskDescription=task=>task.prompt||(task.provider==='toapis'?nanoBananaTasks[task.uiSettings?.bananaTask]:'')||'未命名创作';
 const statusNames={submitting:'正在提交',unknown:'提交状态待核对',queued:'排队中',running:'正在生成',succeeded:'已完成',failed:'生成失败',expired:'结果已过期',timed_out:'生图超时'};
 const statusName=task=>task.status==='timed_out'&&task.mode==='video'?'视频生成超时':statusNames[task.status]||task.status;
 const running=t=>['submitting','unknown','queued','running'].includes(t.status);
@@ -383,7 +389,7 @@ function renderTurn(task,article,{canvas=false}={}){const rt=runtime(task.id);co
  const sizeLabel=video?'':task.provider==='toapis'?(task.model==='midjourney'?'四宫格':imageResolutionValue(settings.resolution||1024)):imageSizeLabel(task.size);
  const mediaMeta=video?`<span>${esc(task.size==='auto'?'自动画幅':task.size)}</span><span>${esc(videoDurationLabel(settings.videoSeconds??0))}</span>${settings.videoJituResolution||settings.videoSize?`<span>${esc(settings.videoSize||settings.videoJituResolution)}</span>`:''}`:`${ratio?`<span>${esc(ratio)}</span>`:''}<span>${esc(sizeLabel)}</span><span>${task.n} 张</span>`;
  const hasReference=video?Boolean(task.references?.length||settings.videoReferenceURL||Object.values(JITU_VIDEO_REFERENCE_FIELDS).some(({setting})=>settings[setting])||inputSnapshots.get(task.idempotencyKey)?.files.length):task.mode!=='text';
- article.innerHTML=`<div class="user-message">${esc(task.prompt)}</div><div class="user-meta"><span>${esc(modelName(task.model,task.provider))}</span>${mediaMeta}${task.apiProfileId?`<span>API：${esc(apiProfiles.find(p=>p.id===task.apiProfileId)?.name||'原 API')}</span>`:''}${hasReference?'<span>含参考素材'+(task.mode==='mask'?'与遮罩':'')+'</span>':''}</div><div class="assistant"><span class="assistant-icon">${icon('cat')}</span><div class="assistant-body"><div class="assistant-name">image meow <span class="time-label">${esc(new Date(task.createdAt*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}))}</span></div><div class="turn-response"></div></div></div>`;const response=article.querySelector('.turn-response');
+ article.innerHTML=`<div class="user-message">${esc(taskDescription(task))}</div><div class="user-meta"><span>${esc(modelName(task.model,task.provider))}</span>${mediaMeta}${task.apiProfileId?`<span>API：${esc(apiProfiles.find(p=>p.id===task.apiProfileId)?.name||'原 API')}</span>`:''}${hasReference?'<span>含参考素材'+(task.mode==='mask'?'与遮罩':'')+'</span>':''}</div><div class="assistant"><span class="assistant-icon">${icon('cat')}</span><div class="assistant-body"><div class="assistant-name">image meow <span class="time-label">${esc(new Date(task.createdAt*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}))}</span></div><div class="turn-response"></div></div></div>`;const response=article.querySelector('.turn-response');
  if(video)renderVideoTurn(task,response);
  else if(task.status==='timed_out'){response.innerHTML='<div class="error-box" role="status"><h3>生图超时</h3><p>20 分钟内未收到生成结果，工作室已结束这条任务。再次提交前，可在供应商后台核对原任务和扣费。</p></div><div class="reply-actions"><button type="button" data-reuse>重新生图</button><button type="button" data-continue>继续创作</button></div>'}
  else if(task.status==='failed'){response.innerHTML=errorMarkup(task.errorInfo,task.error)+`<div class="reply-actions"><button data-reuse>${icon('edit')}重新编辑</button></div>`}
@@ -392,12 +398,14 @@ function renderTurn(task,article,{canvas=false}={}){const rt=runtime(task.id);co
  else if(running(task)){response.innerHTML=`<div class="status" aria-live="polite"><span class="spinner"></span>${task.status==='submitting'?'正在提交你的灵感':task.status==='queued'?'请求已收到，正在排队':'正在把你的灵感变成图片…'}</div><p>你可以先写好下一轮提示词，本轮完成后直接发送，切换工作区也不会中断生成。</p><div class="pending-grid">${Array.from({length:Math.min(task.n,4)},()=>`<div class="placeholder">${icon('image')}<span>等待画面慢慢浮现</span></div>`).join('')}</div><div class="result-note">${apiKey?'自动查询生成状态 · 不提供完成百分比':'重新连接 API 后可继续查看进度'}</div>`}
  else if(task.status==='succeeded'){
  const total=task.resultCount||(Array.isArray(rt.result?.data)?rt.result.data.length:task.n);
- const count=Math.max(0,total-(task.deletedImages?.length||0)),savedCount=task.savedImages?.length||0;const storageNote=task.resultsSaved?'已保存到个人空间，可随时查看和下载。空间不足时会优先清理最早的创作记录。':`已保存 ${savedCount} / ${count} 张到个人空间。${task.saveError||'正在保存图片…'} 未保存的图片仍受供应商链接有效期限制，请及时下载。`;response.innerHTML=`<div class="status">${icon('check')}已完成 · ${count} 张图片</div><div class="image-grid"></div><div class="result-foot">请求规格 ${esc(sizeLabel)} · 以下载图片的实际尺寸为准${esc(taskCost(task))}<br>${esc(storageNote)}</div><div class="reply-actions">${!task.resultsSaved?'<button type="button" data-save-retry>重试保存</button>':''}<button type="button" data-continue>${icon('plus')}继续创作</button><button data-reuse>${icon('edit')}重新编辑</button><button data-copy>${icon('copy')}复制提示词</button></div>`;
+ const vector=total>=2&&isNanoBananaVector(task,1)&&!task.deletedImages?.includes(1);
+ const count=Math.max(0,total-(task.deletedImages?.length||0)),rasterCount=count-Number(vector),savedCount=task.savedImages?.length||0;const storageNote=task.resultsSaved?'已保存到个人空间，可随时查看和下载。空间不足时会优先清理最早的创作记录。':`已保存 ${savedCount} / ${count} ${vector?'个文件':'张'}到个人空间。${task.saveError||'正在保存图片…'} 未保存的图片仍受供应商链接有效期限制，请及时下载。`;response.innerHTML=`<div class="status">${icon('check')}已完成 · ${rasterCount} 张图片${vector?'和分层 SVG':''}</div><div class="image-grid"></div><div class="result-foot">请求规格 ${esc(sizeLabel)} · 以下载图片的实际尺寸为准${esc(taskCost(task))}<br>${esc(storageNote)}</div><div class="reply-actions">${vector?'<button type="button" data-svg-download>下载分层 SVG</button>':''}${!task.resultsSaved?'<button type="button" data-save-retry>重试保存</button>':''}<button type="button" data-continue>${icon('plus')}继续创作</button><button data-reuse>${icon('edit')}重新编辑</button><button data-copy>${icon('copy')}复制提示词</button></div>`;
  if(canvas)response.querySelector('.image-grid').remove();
- else{const grid=response.querySelector('.image-grid');if(!count)grid.textContent='本次生成的图片已删除。';if(count===1)grid.classList.add('single');for(let n=0,position=0;n<total;n++){if(task.deletedImages?.includes(n))continue;position++;const card=document.createElement('div');card.className='image-card';card.style.aspectRatio=task.size.replace(/[x:]/,' / ');const img=document.createElement('img');img.alt=`生成作品 ${n+1}`;img.onload=()=>{if(img.naturalWidth&&img.naturalHeight)card.style.aspectRatio=img.naturalWidth+' / '+img.naturalHeight};const loading=document.createElement('div');loading.className='image-loading';const item=images.get(task.id+':'+n);if(item?.url){img.src=item.url;loading.hidden=true;img.onclick=()=>previewImage(item.url)}else{loading.textContent=item?.error||(!apiKey&&!hasSavedImage(task,n)?'连接 API 后查看未保存的图片':'正在加载图片…');if(item?.error){const retry=document.createElement('button');retry.textContent='重试加载';retry.onclick=()=>{images.delete(task.id+':'+n);loadImage(task,n,true)};loading.append(retry)}}
- const label=document.createElement('span');label.className='image-count';label.textContent=`${String(position).padStart(2,'0')} / ${String(count).padStart(2,'0')}`;card.append(img,loading,label);if(item?.url){const save=document.createElement('button');save.className='image-save';save.setAttribute('aria-label',`下载原图 ${n+1}`);save.innerHTML=icon('download');save.onclick=()=>download(item.url,`image-meow-${task.id}-${n+1}.${item.ext}`);card.append(save);const edit=document.createElement('button');edit.className='image-edit';edit.textContent='基于此图修改';edit.onclick=()=>useImage(task,n);card.append(edit)}grid.append(card);if(!item&&(apiKey||hasSavedImage(task,n)))loadImage(task,n)}}
+ else{const grid=response.querySelector('.image-grid');if(!rasterCount)grid.textContent='本次生成的预览图片已删除。';if(rasterCount===1)grid.classList.add('single');for(let n=0,position=0;n<total;n++){if(task.deletedImages?.includes(n)||isNanoBananaVector(task,n))continue;position++;const card=document.createElement('div');card.className='image-card';card.style.aspectRatio=task.size.replace(/[x:]/,' / ');const img=document.createElement('img');img.alt=`生成作品 ${n+1}`;img.onload=()=>{if(img.naturalWidth&&img.naturalHeight)card.style.aspectRatio=img.naturalWidth+' / '+img.naturalHeight};const loading=document.createElement('div');loading.className='image-loading';const item=images.get(task.id+':'+n);if(item?.url){img.src=item.url;loading.hidden=true;img.onclick=()=>previewImage(item.url)}else{loading.textContent=item?.error||(!apiKey&&!hasSavedImage(task,n)?'连接 API 后查看未保存的图片':'正在加载图片…');if(item?.error){const retry=document.createElement('button');retry.textContent='重试加载';retry.onclick=()=>{images.delete(task.id+':'+n);loadImage(task,n,true)};loading.append(retry)}}
+ const label=document.createElement('span');label.className='image-count';label.textContent=`${String(position).padStart(2,'0')} / ${String(rasterCount).padStart(2,'0')}`;card.append(img,loading,label);if(item?.url){const save=document.createElement('button');save.className='image-save';save.setAttribute('aria-label',`下载原图 ${n+1}`);save.innerHTML=icon('download');save.onclick=()=>download(item.url,`image-meow-${task.id}-${n+1}.${item.ext}`);card.append(save);const edit=document.createElement('button');edit.className='image-edit';edit.textContent='基于此图修改';edit.onclick=()=>useImage(task,n);card.append(edit)}grid.append(card);if(!item&&(apiKey||hasSavedImage(task,n)))loadImage(task,n)}}
  }
  if(rt.queryError&&task.status!=='timed_out'){const note=document.createElement('div');note.className='query-note';note.textContent=(rt.queryErrorInfo?.code?'错误代码：'+rt.queryErrorInfo.code+' · ':'')+rt.queryError+(rt.queryErrorInfo?.upstreamMessage?' API 返回：'+rt.queryErrorInfo.upstreamMessage:'')+(rt.paused?'（自动查询已暂停）':'（稍后自动重试）');const b=document.createElement('button');b.textContent='再次查询';b.onclick=()=>{if(!requireKey())return;rt.paused=false;rt.failures=0;rt.nextQueryAt=0;queryTask(task.id);startPolling()};note.append(document.createElement('br'),b);response.append(note)}
+ article.querySelector('[data-svg-download]')?.addEventListener('click',()=>downloadResultImage(task.id,1).catch(error=>toast(error.message)));
  article.querySelector('[data-save-retry]')?.addEventListener('click',()=>{if(!requireKey())return;queryTask(task.id)});
  article.querySelector('[data-continue]')?.addEventListener('click',continueConversation);article.querySelector('[data-reuse]')?.addEventListener('click',()=>reeditTask(task));article.querySelector('[data-copy]')?.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(task.prompt);toast('已复制提示词')}catch{toast('可以选中上方提示词进行复制')}});article.querySelector('[data-restore]')?.addEventListener('click',()=>{const submission=pending.get(task.idempotencyKey);if(submission)submitGeneration(submission)});
 }
@@ -444,12 +452,12 @@ async function reeditTask(task){
 }
 function firstImageIndex(task){
  let index=0;
- while(task.deletedImages?.includes(index))index++;
+ while(task.deletedImages?.includes(index)||isNanoBananaVector(task,index))index++;
  return index;
 }
 function hasSavedImage(task,index=firstImageIndex(task)){return task.savedImages?.some(f=>f.index===index)||false;}
 function loadImage(task,index,force=false){
- if(task.deletedImages?.includes(index)||!apiKey&&!hasSavedImage(task,index)||task.conversationId!==activeId&&!force)return;
+ if(index>=(task.resultCount||task.n)||isNanoBananaVector(task,index)||task.deletedImages?.includes(index)||!apiKey&&!hasSavedImage(task,index)||task.conversationId!==activeId&&!force)return;
  return readResultImage(task.id,index,task);
 }
 function readResultImage(id,index,task){
@@ -463,7 +471,7 @@ function readResultImage(id,index,task){
    const blob=await api(`/api/tasks/${id}/images/${index}`,{blob:true});
    if(token!==epoch||images.get(key)!==loading)return;
    const url=URL.createObjectURL(blob);
-   item={blob,url,ext:blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]||'png'};
+   item={blob,url,ext:blob.type==='image/svg+xml'?'svg':blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]||'png'};
   }catch(e){
    if(token!==epoch||images.get(key)!==loading)return;
    item={error:e.message};
@@ -519,7 +527,7 @@ function ensureRecentThumbnails(){if(!user)return;const seen=new Set();for(const
 function ensureActiveResults(){if(!user)return;const rows=threadTasks(activeId);for(const t of rows){if(!videoMode(t)&&t.status==='succeeded'&&(t.savedImages?.length||apiKey&&resultsStillAvailable(t))){if(!runtime(t.id).result)queryTask(t.id);else loadImage(t,firstImageIndex(t))}else if(pollingTask(t))runtime(t.id).nextQueryAt=0}startPolling()}
 async function loadHistory(){if(!user)return;const token=epoch;try{const [a,b]=await Promise.all([api('/api/conversations'),api('/api/tasks')]);if(token!==epoch)return;const oldActive=activeId;for(const c of a.conversations){const t=threads.get(c.id);const next={...t,...c,settings:t?.editingTaskId?t.settings:{...defaults(),...(c.settings||{})},draft:t?.draft||'',files:t?.files||[],fileURLs:t?.fileURLs||[],mask:t?.mask||null,local:false};if(t)Object.assign(t,next);else threads.set(c.id,next)}
  const liveIds=new Set([...a.conversations.map(c=>c.id),...b.tasks.map(t=>t.conversationId)]);for(const t of [...threads.values()])if(!t.local&&!liveIds.has(t.id))removeLocalConversation(t.id);
- for(const row of [...b.tasks].reverse()){const task=preserveDeletedImages(row);if(deletedConversationIds.has(task.conversationId)||deletedTaskRequests.has(task.idempotencyKey||task.id))continue;const t=threads.get(task.conversationId);if(!t)threads.set(task.conversationId,{id:task.conversationId,title:task.prompt.slice(0,60),settings:{...defaults(),...task.uiSettings,...(videoMode(task)?{mode:'video'}:{model:task.model,count:task.n,mode:task.mode})},draft:'',files:[],fileURLs:[],mask:null,local:false,createdAt:task.createdAt,updatedAt:task.createdAt});const previous=[...tasks.values()].find(p=>p.idempotencyKey===task.idempotencyKey&&p.id!==task.id);if(previous){tasks.delete(previous.id);runtimes.delete(previous.id)}tasks.set(task.id,task);if(task.references?.length)inputSnapshots.delete(task.idempotencyKey);if(task.upstreamId||videoMode(task)&&task.status==='unknown'||['succeeded','failed','expired','timed_out'].includes(task.status))pending.delete(task.idempotencyKey)}
+ for(const row of [...b.tasks].reverse()){const task=preserveDeletedImages(row);if(deletedConversationIds.has(task.conversationId)||deletedTaskRequests.has(task.idempotencyKey||task.id))continue;const t=threads.get(task.conversationId);if(!t)threads.set(task.conversationId,{id:task.conversationId,title:taskDescription(task).slice(0,60),settings:{...defaults(),...task.uiSettings,...(videoMode(task)?{mode:'video'}:{model:task.model,count:task.n,mode:task.mode})},draft:'',files:[],fileURLs:[],mask:null,local:false,createdAt:task.createdAt,updatedAt:task.createdAt});const previous=[...tasks.values()].find(p=>p.idempotencyKey===task.idempotencyKey&&p.id!==task.id);if(previous){tasks.delete(previous.id);runtimes.delete(previous.id)}tasks.set(task.id,task);if(task.references?.length)inputSnapshots.delete(task.idempotencyKey);if(task.upstreamId||videoMode(task)&&task.status==='unknown'||['succeeded','failed','expired','timed_out'].includes(task.status))pending.delete(task.idempotencyKey)}
  if(!restoredWorkspace&&a.conversations.length){let saved;try{saved=localStorage.getItem(historyKey())}catch{}activeId=threads.has(saved)?saved:a.conversations[0].id;if(oldActive!==activeId&&threads.get(oldActive)?.local&&!threads.get(oldActive).draft&&!threadTasks(oldActive).length)threads.delete(oldActive);}
  else if(threads.has(oldActive))activeId=oldActive;else if(!threads.has(activeId))activeId=[...threads.keys()][0]||newThread();restoredWorkspace=true;rememberBoard();render();ensureActiveResults();ensureRecentThumbnails()}catch(e){if(token===epoch)toast(e.message)}}
 const settingNames={model:'选择模型',ratio:'画面比例',resolution:'图片清晰度',count:'生成数量'};const settingIcons={model:'image',ratio:'ratio',resolution:'image',count:'stack'};
@@ -541,6 +549,15 @@ function updateModelChoice(settings,kind,value){
 }
 function renderSettings(){
  const s=current().settings,video=videoMode(s);
+ const nano=!video&&isNanoBanana3(s),nanoTask=nanoBananaTask(s);
+ nanoOptions.hidden=!nano;
+ nanoSummary.textContent=nanoTask&&nano?`Nano Banana 3 · ${nanoBananaTasks[nanoTask]}`:'Nano Banana 3 设置';
+ if(nano)mountNanoBananaOptions(nanoFields,s,(updates,key)=>{
+  Object.assign(s,updates);
+  if(nanoBananaTask(s)==='upscale'&&current().files.length)s.mode='edit';
+  renderSettings();renderFiles();updateSize();
+  nanoFields.querySelector(`[name="${key}"]`)?.focus({preventScroll:true});
+ });
  const imageSpec=s.imageProvider==='toapis'?toapisModel(s.model,'image'):null;
  const videoSpec=s.videoProvider==='toapis'?toapisModel(s.videoModel,'video'):null;
  const videoParameters=videoSpec||jituVideoModel(s.videoModel);
@@ -589,13 +606,13 @@ function renderSettings(){
  const choicesByKey={
   model:[...new Set([modelValue,...modelChoices('image')])],
   ratio:imageSpec?.ratios||['1:1','3:4','4:3','16:9','9:16','custom'],
-  resolution:imageSpec?.resolutions||imageResolutions,
+  resolution:nano?nanoBananaResolutions(nanoTask):imageSpec?.resolutions||imageResolutions,
   count:[1,2,4,8,16]
  };
  const labelFor=(key,v)=>key==='model'?choiceName(v):key==='count'?v+' 张':key==='resolution'?resolutionLabel(v):v==='custom'?'自定义比例':v;
  for(const box of $$('.setting')){
   const key=box.dataset.key,choices=choicesByKey[key];
-  box.hidden=video||!choices.length||key==='count'&&Boolean(imageSpec);
+  box.hidden=video||!choices.length||key==='count'&&Boolean(imageSpec)||key==='ratio'&&nano&&nanoTask==='upscale';
   if(box.hidden)continue;
   const value=key==='model'?modelValue:s[key];
   const label=value==='custom'?`${s.customRatioWidth}:${s.customRatioHeight}`:labelFor(key,value);
@@ -652,7 +669,7 @@ function updateSize(){
  const toapis=(video?settings.videoProvider:settings.imageProvider)==='toapis';
  const indicator=$('#size-description');
  if(toapis){
-  indicator.textContent=video?`${settings.videoResolution} · ${settings.videoSeconds} 秒`:settings.model==='midjourney'?'四宫格':`${imageResolutionValue(settings.resolution)} · ${settings.ratio}`;
+  indicator.textContent=video?`${settings.videoResolution} · ${settings.videoSeconds} 秒`:settings.model==='midjourney'?'四宫格':`${imageResolutionValue(settings.resolution)} · ${nanoBananaTask(settings)==='upscale'?'保持原图比例':settings.ratio}`;
   indicator.title='费用以 ToAPIs 返回的结算金额为准。';
  }else if(video){
   const rate=jituVideoModel(settings.videoModel)?.rate??3;
@@ -678,6 +695,7 @@ function updateComposerState(){
  if(!current())return;
  const t=current(),rows=threadTasks(activeId),generating=rows.some(running),uncertain=rows.some(task=>task.status==='unknown'),blocking=generating||!!t.loadingInputs;
  const video=videoMode(t.settings);
+ const nanoTask=video?'':nanoBananaTask(t.settings),upscale=nanoTask==='upscale';
  const requestLabel=video?'发送视频生成请求':'发送生图请求';
  $('#generate').disabled=blocking;
  $('#generate').setAttribute('aria-label',requestLabel);
@@ -688,6 +706,10 @@ function updateComposerState(){
 
  $('#generate').title=t.loadingInputs?'正在恢复参考图':uncertain?'请先核对或恢复原提交':generating?'本轮完成后即可继续发送':requestLabel;
  for(const id of ['#attach','#mode','#mask-file'])$(id).disabled=!!t.loadingInputs;
+ for(const field of nanoFields.querySelectorAll('select'))field.disabled=!!t.loadingInputs;
+ $('#prompt').hidden=upscale;
+ $('#prompt').disabled=upscale;
+ $('#prompt').required=!upscale&&!(nanoTask==='svg_layering'&&t.settings.mode==='edit'&&t.files.length);
  const hint=t.loadingInputs?'正在恢复原参考图与遮罩…':uncertain?'原提交状态尚未确认，请先核对或恢复原提交，避免重复生成。':generating?'本轮正在生成，可以先写好下一轮需求，完成后直接发送。':t.inputRestoreError||t.editingTaskId&&'正在重新编辑：可修改提示词、添加或移除参考图，再点击发送重新生成。'||(rows.length?'结果会保存在这张画布上。':'');
  $('#composer-hint').hidden=!hint;$('#composer-hint').textContent=hint;
  const referenceNote=$('#reference-storage-note');
@@ -792,7 +814,11 @@ function mediaSubmission(id,t,kind,settings,prompt,files,mask=null,referenceURL=
  const apiProfileId=submissionProfile(provider,video?settings.videoModel:settings.model);
  const spec=provider==='toapis'?toapisModel(video?settings.videoModel:settings.model,kind):null;
  const promptLimit=(spec||(video?jituVideoModel(settings.videoModel):null))?.promptLimit??10000;
- if(!prompt||Array.from(prompt).length>promptLimit)throw Error(`请输入提示词，最多 ${promptLimit} 个字符。`);
+ const nanoTask=video?'':nanoBananaTask(settings);
+ if(nanoTask==='upscale'){
+  if(!files.length)throw Error('请上传待超分的图片。');
+  prompt='';
+ }else if((!prompt&&!(nanoTask==='svg_layering'&&files.length))||Array.from(prompt).length>promptLimit)throw Error(`请输入提示词，最多 ${promptLimit} 个字符。`);
  const problem=referenceProblem(files,settings);
  if(problem)throw Error(problem);
  if(video&&spec&&settings.videoInputMode!=='reference'){
@@ -833,7 +859,7 @@ function captureSubmission(){
   settings.mode==='mask'?t.mask:null,video&&settings.videoProvider==='toapis'&&settings.videoInputMode==='reference'?t.videoURL?.trim()||'':'');
 }
 async function submitGeneration(submission){if(!requireKey())return;const t=threads.get(submission.p.conversationId);if(!t)return;if(!submission.apiProfileId&&submission.originalKey!==apiKey){toast('恢复原提交需要重新连接原来的 API 密钥。');return}let local=submission.localId&&tasks.get(submission.localId);if(local&&runtime(local.id).submitting)return;if(!local){const found=[...tasks.values()].find(x=>x.idempotencyKey===submission.id);if(found){submission.localId=found.id;local=found}else{const id='local-'+submission.id;submission.localId=id;local={id,conversationId:t.id,idempotencyKey:submission.id,mode:submission.p.mode,provider:submission.provider,prompt:submission.p.prompt,model:submission.p.model,size:videoMode(submission.p)&&submission.provider==='jitu'?submission.p.aspect_ratio||'auto':submission.p.size,n:submission.p.n,uiSettings:submission.p.input_reference?{...submission.p.uiSettings,videoReferenceURL:submission.p.input_reference}:submission.p.uiSettings,apiProfileId:submission.apiProfileId,createdAt:submission.createdAt,status:'submitting'};tasks.set(id,local)}}
- const token=epoch;runtime(local.id).submitting=true;local.status='submitting';inputSnapshots.set(submission.id,{files:[...submission.files],mask:submission.mask});t.editingTaskId=null;t.inputRestoreError=null;pending.set(submission.id,submission);if(t.title==='未命名'+workspaceItem)t.title=submission.p.prompt.slice(0,60);t.updatedAt=Date.now()/1000;if(activeId===t.id){$('#chat-title').textContent=t.title;renderWorkspace();updateComposerState()}renderSidebar();
+ const token=epoch;runtime(local.id).submitting=true;local.status='submitting';inputSnapshots.set(submission.id,{files:[...submission.files],mask:submission.mask});t.editingTaskId=null;t.inputRestoreError=null;pending.set(submission.id,submission);if(t.title==='未命名'+workspaceItem)t.title=taskDescription(local).slice(0,60);t.updatedAt=Date.now()/1000;if(activeId===t.id){$('#chat-title').textContent=t.title;renderWorkspace();updateComposerState()}renderSidebar();
  try{
  const video=videoMode(submission.p),jitu=video&&submission.provider==='jitu';
  if(jitu)await checkJituVideoClips(submission.files);

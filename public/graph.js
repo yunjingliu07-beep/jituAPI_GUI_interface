@@ -1,10 +1,11 @@
-import {DEFAULT_TEXT_MAX_TOKENS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,applyModel,jituVideoModel,jituVideoRatioLabel,toapisModel,videoDurationLabel} from './providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,applyModel,isNanoBanana3,isNanoBananaVector,jituVideoModel,jituVideoRatioLabel,nanoBananaResolutions,nanoBananaTask,toapisModel,videoDurationLabel} from './providers.js';
 import {mountGraphNav} from './graph-nav.js';
 import {editAuxNode} from './node-assistant.js';
 import {openMediaTools} from './media-tools.js';
 import {mountPrompt} from './prompt-editor.js';
 import {imageResolutions,resolutionLabel} from './parameters.js';
 import {configureJituDuration,mountJituResolution,mountJituVideoOptions} from './jitu-video.js';
+import {mountNanoBananaOptions} from './nano-banana.js';
 
 const labels={text:'文本',image:'图片',video:'视频',audio:'音频',file:'文档',script:'脚本',group:'分组'};
 const creatableKinds=['text','image','video'];
@@ -238,6 +239,7 @@ export function mountGraph(h){
  function editor(key,focusPrompt){
   const n=ensure(key),settings={...app.defaults(),...n.settings},video=n.kind==='video',text=n.kind==='text';
   const kind=text?'text':video?'video':'image';
+  const nano=kind==='image'&&isNanoBanana3(settings),nanoTask=nano?nanoBananaTask(settings):'';
   const provider=text?'toapis':video?settings.videoProvider:settings.imageProvider;
   const modelID=text?settings.textModel:video?settings.videoModel:settings.model;
   const model=provider==='toapis'?toapisModel(modelID,kind):null;
@@ -319,6 +321,7 @@ export function mountGraph(h){
    field.append(output);panel.append(field);
   }
   const prompt=el('div','graph-editor-prompt');
+  prompt.hidden=nanoTask==='upscale';
   const promptField=text?'generationPrompt':'prompt';
   const draft=mountPrompt(prompt,{
    value:n[promptField]||'',mentions:n.mentions||[],
@@ -513,11 +516,22 @@ export function mountGraph(h){
     parameter('videoInputMode','参考方式',app.videoInputOptions(modelID),mode=>app.videoInputNames[mode]);
    }
   }else if(!text){
-   updateRatioLabel=parameter('ratio','比例',model?.ratios||['1:1','4:3','3:4','16:9','9:16','3:2','2:3','custom'],v=>v==='custom'?'自定义比例':v);
-   if(!model||model.resolutions.length)parameter('resolution','清晰度',model?.resolutions||imageResolutions,resolutionLabel);
+   if(nanoTask==='upscale')controls.append(el('span','graph-provider-note','保持原图比例'));
+   else updateRatioLabel=parameter('ratio','比例',model?.ratios||['1:1','4:3','3:4','16:9','9:16','3:2','2:3','custom'],v=>v==='custom'?'自定义比例':v);
+   if(!model||model.resolutions.length)parameter('resolution','清晰度',nano?nanoBananaResolutions(nanoTask):model?.resolutions||imageResolutions,resolutionLabel);
    if(!model)parameter('count','张数',Array.from({length:16},(_,i)=>i+1),v=>v+' 张');
   }
   let setCustomRatio;
+  if(nano){
+   const options=el('details','nano-banana-options'),fields=el('div');
+   options.append(el('summary','','Nano Banana 3 设置'),fields);options.open=Boolean(nanoTask);
+   mountNanoBananaOptions(fields,settings,(updates,field)=>{
+    setSettings(key,updates);close();active=key;editor(key,false);
+    const details=drawer.querySelector('.nano-banana-options');details.open=true;
+    details.querySelector(`[name="${field}"]`)?.focus({preventScroll:true});
+   });
+   panel.append(options);
+  }
   if(jituVideo){
    const advanced=el('details','jitu-video-options');
    const fields=el('div');
@@ -556,6 +570,7 @@ export function mountGraph(h){
    const options=[...textOptions,...(resolutionControls?.querySelectorAll('input[required]')||[])];
    if(options.every(input=>input.reportValidity()))return runNode(key);
   }));run.className='graph-primary';run.disabled=busy.has(key);
+  mention.hidden=nanoTask==='upscale';
   toolBar.append(more,run);
   if(!text&&!video&&!model)panel.append(mask,maskLabel);
   panel.append(toolBar,menu);renderInputs();studio.append(panel);
@@ -769,7 +784,8 @@ export function mountGraph(h){
   const ownImage=ownReferenceImage(key,n);
   const resolve=src=>src===key?ownImage:taskMedia(produced?.get(src))||inputMedia(src);
   const refs=n.inputs.filter(k=>!box(k)?.hidden);
-  const prompt=[...refs.map(sourceText),n.prompt].filter(Boolean).join('\n\n');
+  const nanoTask=n.kind==='image'?nanoBananaTask(settings):'';
+  const prompt=nanoTask==='upscale'?'':[...refs.map(sourceText),n.prompt].filter(Boolean).join('\n\n');
   const connectedImages=refs.map(resolve).filter(m=>m?.type.startsWith('image/'));
   if(ownImage&&!connectedImages.some(item=>item.url===ownImage.url))connectedImages.unshift(ownImage);
   const images=new Map(connectedImages.map(item=>[item.url,item]));
@@ -879,7 +895,8 @@ export function mountGraph(h){
   if(!app.modelChoices(n.kind).includes(selection))throw Error('请选择此节点支持的'+labels[n.kind]+'模型。');
   if(n.kind==='text')return await runTextNode(board,key,n);
   if(!app.requireKey())throw Error('请连接 API 后继续。');
-  if(!n.prompt.trim()&&!n.inputs.some(sourceText))throw Error('请填写提示词或连接文本节点。');
+  const nanoTask=n.kind==='image'?nanoBananaTask(n.settings||{}):'';
+  if(nanoTask!=='upscale'&&nanoTask!=='svg_layering'&&!n.prompt.trim()&&!n.inputs.some(sourceText))throw Error('请填写提示词或连接文本节点。');
   busy.add(key);if(drawer&&active===key)drawer.querySelector('.graph-primary').disabled=true;
   try{return await generate(key,produced);}finally{busy.delete(key);if(b()===board&&active===key&&drawer)drawer.querySelector('.graph-primary').disabled=false;}
  }
@@ -1071,6 +1088,7 @@ export function mountGraph(h){
    const owner=ownerKey(t)||valueOf(t),base=record(owner);
    if(!base)continue;
    for(let index=1;index<(t.resultCount||t.n||1);index++){
+    if(isNanoBananaVector(t,index))continue;
     const key=valueOf(t)+':'+index;
     if(t.deletedImages?.includes(index)||box(key)?.deleted||base.hidden&&!base.deleted&&!box(key))continue;
     const {kind,prompt,settings,inputs,mentions}=base;
@@ -1161,6 +1179,8 @@ export function mountGraph(h){
    if(n.kind!=='file')entry('编辑'+labels[n.kind],()=>inspect(key));
    const m=media(key);
    if(validMedia(m))entry('下载',()=>downloadMedia(m));
+   const job=task(n.request)||legacyTasks.get(key);
+   if(job?.status==='succeeded'&&job.resultCount>=2&&isNanoBananaVector(job,1)&&!job.deletedImages?.includes(1))entry('下载分层 SVG',()=>app.downloadResultImage(job.id,1));
    if(m?.type.startsWith('image/'))entry('图像编辑与宫格切分',()=>tools([key],'edit'));
    if(m?.type.startsWith('video/')){entry('截帧与片段裁取',()=>tools([key],'trim'));entry('视频解析',()=>aux(key,'analysis'));}
    if(keys.length>1){

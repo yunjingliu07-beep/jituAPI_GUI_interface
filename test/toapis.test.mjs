@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHandler,sha} from '../worker/core.js';
 import {localDB} from '../scripts/d1-local.mjs';
-import {TOAPIS_MODELS,toapisModels} from '../public/providers.js';
+import {NANO_BANANA_3,TOAPIS_MODELS,toapisModels} from '../public/providers.js';
 import {mockBucket,PNG} from './fixtures.mjs';
 
 const origin='https://studio.example';
@@ -87,6 +87,77 @@ test('canvas generation rejects models from other node types before calling a pr
  }
  assert.equal(upstreamCalls,0);
  assert.equal(db.raw.prepare('SELECT COUNT(*) AS count FROM tasks').get().count,0);
+});
+
+test('Nano Banana 3 sends the documented tasks and preserves full raster and vector results',async t=>{
+ const host='https://images.example',calls=[],uploaded=[];
+ const svg='<svg xmlns="http://www.w3.org/2000/svg"><g id="layer"/></svg>';
+ const {db,request,save}=await setup(t,(url,opts)=>{
+  if(url===host+'/preview.png')return new Response(PNG,{headers:{'content-type':'image/png'}});
+  if(url===host+'/layers.svg')return new Response(svg,{headers:{'content-type':'image/svg+xml'}});
+  assert.equal(opts.headers.Authorization,'Bearer '+key);
+  if(url===toapis+'/v1/uploads/images'){
+   const reference=host+'/'+encodeURIComponent(opts.body.get('file').name);
+   uploaded.push(reference);
+   return Response.json({success:true,data:{url:reference}});
+  }
+  if(url===toapis+'/v1/images/generations'&&opts.method==='POST'){
+   calls.push(JSON.parse(opts.body));
+   return Response.json({id:`task_${calls.length}`,status:'pending'},{status:202});
+  }
+  const index=Number(url.match(/\/generations\/task_(\d+)$/)?.[1])-1;
+  const job=calls[index];assert(job);
+  const preview={url:host+'/preview.png',output_format:'png'};
+  const data=job.task==='svg_layering'?[{url:host+'/layers.svg',output_format:'svg'},preview]:Array(job.task==='layer'?30:job.image_urls?.length||1).fill(preview);
+  return Response.json({id:`task_${index+1}`,status:'completed',result:{data}});
+ });
+ const profileId=await save('toapis');
+ async function submit(uiSettings,prompt,files=[],expected=202){
+  const input={mode:files.length?'edit':'text',model:NANO_BANANA_3,prompt,size:'1:8',n:1,uiSettings:{ratio:'1:8',...uiSettings}};
+  let body=input;
+  if(files.length){
+   body=new FormData();
+   for(const [field,value] of Object.entries(input))body.set(field,field==='uiSettings'?JSON.stringify(value):String(value));
+   for(const name of files)body.append('image',new File([PNG],name,{type:'image/png'}));
+  }
+  const response=await request('/api/workspaces/chat/tasks',{profileId,mark:crypto.randomUUID(),body,provider:'toapis'});
+  const payload=await response.json();assert.equal(response.status,expected,JSON.stringify(payload));return payload.task;
+ }
+ async function complete(task){
+  db.raw.exec('UPDATE tasks SET next_upstream_query=0');
+  const response=await request('/api/workspaces/chat/tasks/'+task.id,{profileId});
+  const data=await response.json();assert.equal(response.status,200,JSON.stringify(data));
+  assert.equal(data.task.status,'succeeded');assert.equal(data.task.resultsSaved,true);
+  return data.task;
+ }
+ const ordinary=await submit({resolution:8192,bananaBackground:'transparent',bananaGrounding:'web_image',bananaThinking:'high',bananaMediaResolution:'ultra_high',bananaFormat:'png'},'透明贴纸',['reference.png']);
+ assert.deepEqual(calls[0],{model:NANO_BANANA_3,prompt:'透明贴纸',n:1,resolution:'8K',size:'1:8',background:'transparent',output_format:'png',metadata:{grounding:'web_image',thinkingConfig:{thinkingLevel:'high'},media_resolution:'ultra_high'},image_urls:[host+'/reference.png'],client_business_id:ordinary.idempotencyKey});
+ assert.equal((await complete(ordinary)).uiSettings.bananaGrounding,'web_image');
+
+ const layered=await submit({bananaTask:'layer',resolution:4096},'分为多个独立图层');
+ assert.equal(calls[1].task,'layer');assert.equal(calls[1].resolution,'4K');
+ assert.equal((await complete(layered)).resultCount,30);
+ const lastLayer=await request(`/api/workspaces/chat/tasks/${layered.id}/images/29`);
+ assert.deepEqual(Buffer.from(await lastLayer.arrayBuffer()),PNG);
+
+ const vector=await submit({bananaTask:'svg_layering',resolution:2048,bananaThinking:'medium'},'', ['vector.png']);
+ assert.equal(calls[2].task,'svg_layering');assert.equal(calls[2].prompt,undefined);
+ assert.equal((await complete(vector)).savedImages[0].type,'image/png');
+ const svgFile=await request(`/api/workspaces/chat/tasks/${vector.id}/images/1`);
+ assert.equal(svgFile.headers.get('content-type'),'image/svg+xml');
+ assert.match(svgFile.headers.get('content-disposition'),/^attachment;.*\.svg"$/);
+ assert.match(svgFile.headers.get('content-security-policy'),/sandbox/);
+ assert.equal(await svgFile.text(),svg);
+
+ const upscale=await submit({bananaTask:'upscale',resolution:4096,bananaFormat:'jpeg'},'', ['first.png','second.png']);
+ assert.deepEqual(calls[3],{model:NANO_BANANA_3,task:'upscale',resolution:'4K',n:1,output_format:'jpeg',image_urls:[host+'/first.png',host+'/second.png'],client_business_id:upscale.idempotencyKey});
+ assert.equal((await complete(upscale)).resultCount,2);
+ await submit({bananaTask:'upscale',resolution:1024},'', ['reference.png'],400);
+ await submit({bananaTask:'upscale',resolution:8192},'', ['reference.png'],400);
+ await submit({bananaTask:'upscale',resolution:4096},'多余的提示词', ['reference.png'],400);
+ await submit({bananaTask:'svg_layering',resolution:4096},'不支持的分辨率', [],400);
+ await submit({bananaBackground:'transparent',bananaFormat:'jpeg'},'透明 JPEG', [],400);
+ assert.equal(calls.length,4);assert.equal(uploaded.length,4);
 });
 
 test('ToAPIs text uploads reference images, validates sampling settings and uses the model token field',async t=>{

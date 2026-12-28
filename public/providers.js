@@ -81,12 +81,44 @@ export const DEFAULT_TEXT_MAX_TOKENS = 2048;
 export const TEXT_NODE_CONTENT_LIMIT = 100000;
 export const TEXT_IMAGE_LIMIT = 16;
 const claudeText = {kind:'text',temperatureMax:1,tokenParameter:'max_tokens'};
+export const NANO_BANANA_3 = 'gemini-nano-banana-3';
+export const nanoBananaTasks = {'':'普通生图',layer:'位图分层',svg_layering:'可编辑分层 SVG',upscale:'批量超分'};
+const nanoBananaSettings = {
+ bananaBackground:{auto:'自动',transparent:'透明',opaque:'不透明'},
+ bananaGrounding:{none:'关闭',web:'网页搜索',image:'图像搜索',web_image:'网页和图像搜索'},
+ bananaThinking:{auto:'自动',min:'最低',medium:'中等',high:'高'},
+ bananaMediaResolution:{auto:'自动',low:'低',medium:'中等',high:'高',ultra_high:'超高'}
+};
+export const isNanoBanana3 = settings => settings.imageProvider==='toapis'&&settings.model===NANO_BANANA_3;
+export const nanoBananaTask = settings => isNanoBanana3(settings)?settings.bananaTask||'':'';
+export function nanoBananaOptions(settings){
+ const task=settings.bananaTask||'',svg=task==='svg_layering',upscale=task==='upscale';
+ const options={bananaTask:nanoBananaTasks};
+ if(!upscale){
+  options.bananaBackground=svg?{auto:'自动',opaque:'不透明'}:nanoBananaSettings.bananaBackground;
+  options.bananaThinking=nanoBananaSettings.bananaThinking;
+ }
+ if(!svg&&!upscale){
+  options.bananaGrounding=nanoBananaSettings.bananaGrounding;
+  options.bananaMediaResolution=nanoBananaSettings.bananaMediaResolution;
+ }
+ if(svg)options.bananaMediaResolution={auto:'自动',high:'高'};
+ if(!svg)options.bananaFormat=task==='layer'||!upscale&&settings.bananaBackground==='transparent'?
+  {auto:'自动',png:'PNG'}:{auto:'自动',png:'PNG',jpeg:'JPEG'};
+ return options;
+}
+export function nanoBananaResolutions(task){
+ if(task==='svg_layering')return [1024,2048];
+ if(task==='upscale')return [2048,4096,8192];
+ return [1024,2048,4096,8192];
+}
+export const isNanoBananaVector = (task,index) => task.provider==='toapis'&&task.model===NANO_BANANA_3&&task.uiSettings?.bananaTask==='svg_layering'&&index===1;
 export const TOAPIS_MODELS = {
  'gpt-6.2-sol':{kind:'text',label:'GPT 6.2 Sol',temperatureMax:2,tokenParameter:'max_completion_tokens'},
  'claude-haiku-5-5':{...claudeText,label:'Claude Haiku 5.5'},
  'claude-opus-5-5':{...claudeText,label:'Claude Opus 5.5'},
  'gpt-image-2.6-sunburst':{...gptImage,label:'GPT Image 2.6 Sunburst'},
- 'gemini-nano-banana-3':{...bananaImage,label:'Gemini Nano Banana 3',resolutions:[1024,2048,4096,8192]},
+ [NANO_BANANA_3]:{...bananaImage,label:'Gemini Nano Banana 3',resolutions:nanoBananaResolutions('')},
  'gpt-image-2.6-flare':{...gptImage,label:'GPT Image 2.6 Flare'},
  'doubao-seedream-5-5':{kind:'image',label:'豆包 Seedream 5.5',ratios:seedreamRatios,resolutions:[1024,1536,2048,3072],defaultResolution:2048,references:10,imageField:'image_urls'},
  'midjourney':{kind:'image',label:'Midjourney',ratios:standardRatios,resolutions:[],references:16,imageField:'image_urls',promptLimit:1024},
@@ -121,10 +153,11 @@ export function applyModel(settings,kind,provider,id) {
    videoInputMode:model?settings.videoInputMode||'reference':'reference'
   };
  }
+ const resolutions=provider==='toapis'&&id===NANO_BANANA_3?nanoBananaResolutions(settings.bananaTask):model?.resolutions;
  return {
   imageProvider:provider,model:id,
   ratio:(model?.ratios||[...standardRatios,'custom']).includes(settings.ratio)?settings.ratio:'1:1',
-  resolution:model?(model.resolutions.includes(Number(settings.resolution))?Number(settings.resolution):model.defaultResolution||model.resolutions[0]||1024):([1024,2048,4096].includes(Number(settings.resolution))?Number(settings.resolution):1024),
+  resolution:model?(resolutions.includes(Number(settings.resolution))?Number(settings.resolution):model.defaultResolution||resolutions[0]||1024):([1024,2048,4096].includes(Number(settings.resolution))?Number(settings.resolution):1024),
   count:model?1:Number(settings.count)||1,
   ...(model&&settings.mode==='mask'?{mode:'edit'}:{})
  };

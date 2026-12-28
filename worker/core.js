@@ -1,4 +1,4 @@
-import {DEFAULT_TEXT_MAX_TOKENS,JITU_IMAGE_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,jituReferenceFormat,jituVideoDelivery,jituVideoModel,toapisModel} from '../public/providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,JITU_IMAGE_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,NANO_BANANA_3,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,jituReferenceFormat,jituVideoDelivery,jituVideoModel,nanoBananaOptions,nanoBananaResolutions,nanoBananaTasks,toapisModel} from '../public/providers.js';
 const TOAPIS = 'https://api.toapis.cn';
 const UPSTREAM = 'https://www.jituapi.cn';
 const TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -574,6 +574,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.28.4',date:'2026-12-28',title:'ToAPIs Nano Banana 3 完整图像模式',
+ changes:['对话和画布的 ToAPIs Nano Banana 3 支持最高 8K 的普通生图、参考图编辑、透明背景、位图分层、可编辑 SVG 和批量图像超分。','可配置搜索增强、思考强度、参考图解析精细度及输出文件格式，实际可选项随任务模式调整。']
+},{
  version:'2026.12.28.3',date:'2026-12-28',title:'画布视频版本历史',
  changes:['视频框右上角显示生成版本数量。点击可查看历史并切换当前视频，同时恢复该次生成的提示词、已保存参考素材和参数。','能找到原生成节点的旧「视频作品」会合并到同一框的版本历史中。']
 },{
@@ -850,6 +853,11 @@ function cleanSettings(raw) {
   const settings={};
   for(const key of ['ratio','customRatioWidth','customRatioHeight','resolution','model','count','mode','videoModel','videoRatio','videoSeconds','imageProvider','videoProvider','videoResolution','videoInputMode','videoCustomRatio','videoJituResolution','videoSize','videoTimeout','textModel']) {
     if(raw[key]!=null){assert(['string','number'].includes(typeof raw[key])&&String(raw[key]).length<=150,'创作设置格式不正确。');settings[key]=raw[key];}
+  }
+  for(const key of Object.keys(nanoBananaOptions({}))){
+   if(raw[key]==null)continue;
+   assert(typeof raw[key]==='string'&&raw[key].length<=24,'Nano Banana 3 参数格式不正确。');
+   settings[key]=raw[key];
   }
   for(const [key,limit] of [['videoExtra',4000],...Object.values(JITU_VIDEO_REFERENCE_FIELDS).map(({setting})=>[setting,4096])]){
    if(raw[key]==null)continue;
@@ -1165,18 +1173,24 @@ async function readToapisInput(req,video){
  }else input=await bodyJSON(req,65536);
  const model=toapisModel(input?.model,video?'video':'image');
  assert(model,'请选择支持的 ToAPIs 模型。');
+ const nano=input.model===NANO_BANANA_3;
  const {prompt,conversationId}=input;
- assert(typeof prompt==='string'&&prompt.trim()&&Array.from(prompt).length<=(model.promptLimit||10000),'请填写符合当前模型长度限制的提示词。');
  const settings=input.uiSettings||{};
  cleanSettings(settings);
  const files={
   image:[...(form?.getAll('image')||[]),...(form?.getAll('image[]')||[])],
   video:form?.getAll('video')||[],audio:form?.getAll('audio')||[]
  };
+ const nanoTask=nano?settings.bananaTask||'':'';
+ const upscale=nanoTask==='upscale';
+ const text=prompt??'';
+ const optionalPrompt=nanoTask==='svg_layering'&&files.image.length>0;
+ assert(typeof text==='string'&&Array.from(text).length<=(model.promptLimit||10000)&&
+  (upscale?!text.trim():text.trim()||optionalPrompt),upscale?'批量超分无需填写提示词。':'请填写符合当前模型长度限制的提示词。');
  assert(!form?.has('mask')&&input.mode!=='mask','所选 ToAPIs 模型未开放遮罩编辑。');
- const ratio=video?(input.aspect_ratio??settings.videoRatio):(settings.ratio??input.size);
+ const ratio=video?(input.aspect_ratio??settings.videoRatio):upscale?'auto':(settings.ratio??input.size);
  assert(model.ratios.includes(ratio),'请选择当前模型支持的宽高比。');
- const parameters={model:input.model,prompt:prompt.trim()};
+ const parameters={model:input.model,...(upscale||!text.trim()?{}:{prompt:text.trim()})};
  if(video){
   const seconds=Number(input.seconds),resolution=settings.videoResolution||model.defaultResolution||model.resolutions.at(-1);
   const mode=settings.videoInputMode||'reference';
@@ -1191,13 +1205,30 @@ async function readToapisInput(req,video){
  }else{
   assert(Number(input.n)===1,'当前 ToAPIs 模型每次只提交一次生成。');
   assert(['text','edit'].includes(input.mode)&&(files.image.length>0)===(input.mode==='edit'),'请按创作模式添加参考图。');
+  if(upscale)assert(files.image.length>0,'请上传待超分的图片。');
   if(model.resolutions.length){
-   const resolution=Number(settings.resolution);
-   assert(model.resolutions.includes(resolution),'请选择当前模型支持的清晰度。');
+   const resolutions=nano?nanoBananaResolutions(nanoTask):model.resolutions;
+   const resolution=Number(settings.resolution??(nano?resolutions[0]:undefined));
+   assert(resolutions.includes(resolution),'请选择当前模型支持的清晰度。');
+   settings.resolution=resolution;
    parameters.resolution=imageResolutionValue(resolution);
    parameters.n=1;
   }
-  parameters[input.model==='doubao-seedream-5-5'?'aspect_ratio':'size']=ratio;
+  if(!upscale)parameters[input.model==='doubao-seedream-5-5'?'aspect_ratio':'size']=ratio;
+  if(nano){
+   const choices=nanoBananaOptions(settings);
+   for(const field of Object.keys(nanoBananaOptions({})))if(settings[field]!=null){
+    assert(Object.hasOwn(choices[field]||{},settings[field]),'当前 Nano Banana 3 模式不支持所选设置。');
+   }
+   if(nanoTask)parameters.task=nanoTask;
+   if(settings.bananaBackground&&settings.bananaBackground!=='auto')parameters.background=settings.bananaBackground;
+   if(settings.bananaFormat&&settings.bananaFormat!=='auto')parameters.output_format=settings.bananaFormat;
+   const metadata={};
+   if(settings.bananaGrounding&&settings.bananaGrounding!=='none')metadata.grounding=settings.bananaGrounding;
+   if(settings.bananaThinking&&settings.bananaThinking!=='auto')metadata.thinkingConfig={thinkingLevel:settings.bananaThinking};
+   if(settings.bananaMediaResolution&&settings.bananaMediaResolution!=='auto')metadata.media_resolution=settings.bananaMediaResolution;
+   if(Object.keys(metadata).length)parameters.metadata=metadata;
+  }
   Object.assign(settings,{imageProvider:'toapis',model:input.model,ratio,count:1,mode:input.mode});
  }
  assert(files.image.length<=model.references&&files.video.length<=(model.videoReferences||0)&&files.audio.length<=(model.audioReferences||0),'参考素材数量超过模型限制。');
@@ -1213,13 +1244,17 @@ async function readToapisInput(req,video){
  for(const [kind,items] of Object.entries(files)){
   for(const file of items){
    assert(file?.size>0&&file.size<=(kind==='image'?20*1024*1024:kind==='audio'?15_000_000:50_000_000)&&TOAPIS_FILE_TYPES[kind].has(file.type),'请使用当前模型支持的素材类型和文件大小。',422);
-   const hash=kind==='image'?(await checkFile(file)).hash:await sha(await file.arrayBuffer());
+   const checked=kind==='image'?await checkFile(file):null;
+   if(upscale&&settings.resolution===8192&&checked?.info.width&&checked.info.height){
+    assert(checked.info.width*checked.info.height>=2_097_153,'8K 超分要求每张原图至少有 2,097,153 个像素。');
+   }
+   const hash=checked?.hash??await sha(await file.arrayBuffer());
    referenceInputs.push({file,kind,hash});
   }
  }
  const uiSettings=cleanSettings(settings);
  return {
-  p:{mode:video?'video':input.mode,model:input.model,prompt:prompt.trim(),size:ratio,n:1},
+  p:{mode:video?'video':input.mode,model:input.model,prompt:text.trim(),size:ratio,n:1},
   conversationId,uiSettings,taskSettings:referenceURL?JSON.stringify({...JSON.parse(uiSettings),videoReferenceURL:referenceURL}):uiSettings,
   parameters,referenceURL,referenceInputs,
   fingerprints:[parameters,settings.videoInputMode,referenceURL,...referenceInputs.map(({kind,hash})=>[kind,hash])]
@@ -1321,15 +1356,16 @@ async function createTask(req,env,user,workspace,video=false) {
    const {conversation:chat,legacy}=await checkConversationTarget(env,user,workspace,target);
    const layout=JSON.parse(chat?.canvas_layout||'{}');
    assert(!layout['node:'+idem]?.deleted&&!layout['task:'+idem]?.deleted,'这次创作已删除。',404);
+   const title=p.prompt||nanoBananaTasks[toapisInput?.parameters.task];
    let reserve=current?0:4096+textBytes(p.prompt)+textBytes(p.model)+textBytes(p.size)+textBytes(taskSettings);
-   if(!current)reserve+=chat?Math.max(0,textBytes(uiSettings||chat.settings)-textBytes(chat.settings)):512+textBytes((legacy?.prompt||p.prompt).slice(0,60))+textBytes(uiSettings);
+   if(!current)reserve+=chat?Math.max(0,textBytes(uiSettings||chat.settings)-textBytes(chat.settings)):512+textBytes((legacy?.prompt||title).slice(0,60))+textBytes(uiSettings);
    if(referenceInputs.length&&(!current||current.reference_files==null||current.references_ready===0)){
     const refs=referenceManifest(user.id,taskId,referenceInputs),oldRefs=current?taskReferences(current):[];
     reserve+=Math.max(0,textBytes(JSON.stringify(refs))+refs.reduce((n,r)=>n+r.size,0)-textBytes(current?.reference_files)-oldRefs.reduce((n,r)=>n+Number(r.size||0),0));
    }
    await enforceStorage(env,user,target,reserve,check);
    if(!current){
-    conversationId=await ensureConversation(env,user,workspace,target,p.prompt,uiSettings);
+    conversationId=await ensureConversation(env,user,workspace,target,title,uiSettings);
     await run(env.DB,'INSERT INTO tasks (id,user_id,idempotency_key,fingerprint,mode,prompt,model,size,count,status,created_at,updated_at,conversation_id,ui_settings,api_profile_id,api_key_hash,provider) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',taskId,user.id,idem,fingerprint,p.mode,p.prompt,p.model,p.size,p.n,'submitting',now(),now(),conversationId,taskSettings,profileId,keyHash,provider);
     await run(env.DB,'UPDATE conversations SET settings=COALESCE(?,settings),updated_at=? WHERE id=? AND user_id=?',uiSettings,now(),conversationId,user.id);
     task=await one(env.DB,'SELECT * FROM tasks WHERE id=?',taskId);
@@ -1429,9 +1465,19 @@ function toapisBilling(data){
  }
  return JSON.stringify(billing);
 }
+const imageResultLimit=task=>task.provider==='toapis'&&task.model===NANO_BANANA_3?30:16;
+const vectorType='image/svg+xml';
 function toapisMedia(data,task){
- const items=task.model==='midjourney'&&data.grid_image_url?[{url:data.grid_image_url}]:data.result?.data;
- return (Array.isArray(items)?items:[]).slice(0,16).flatMap(item=>{
+ let items=task.model==='midjourney'&&data.grid_image_url?[{url:data.grid_image_url}]:data.result?.data;
+ if(!Array.isArray(items))return [];
+ const vector=task.model===NANO_BANANA_3&&JSON.parse(task.ui_settings||'{}')?.bananaTask==='svg_layering';
+ if(vector){
+  // ToAPIs returns SVG first and PNG second. Keep the raster preview in the primary result slot.
+  const [svg,png]=items;
+  if(svg?.output_format!=='svg'||png?.output_format!=='png')return [];
+  items=[png,svg];
+ }
+ const media=items.slice(0,imageResultLimit(task)).flatMap((item,index)=>{
   if(typeof item?.url!=='string')return [];
   const urls={};
   for(const field of ['url','fallback_url']){
@@ -1439,8 +1485,9 @@ function toapisMedia(data,task){
     try{urls[field]=safeImageURL(item[field]).href;}catch{}
    }
   }
-  return urls.url?[urls]:[];
+  return urls.url?[{...urls,...(vector&&index===1?{vector:true}:{})}]:[];
  });
+ return vector&&media.length!==2?[]:media;
 }
 function readUpstreamMedia(task){
  try{const value=JSON.parse(task.upstream_media);return Array.isArray(value)?value:[];}catch{return [];}
@@ -1596,7 +1643,7 @@ export function safeImageURL(raw) {
   const host=u.hostname.replace(/^\[|\]$/g,'').toLowerCase();assert(['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.port,'图片下载地址不安全，已停止下载。',502);
   assert(host.includes('.')&&!host.includes(':')&&!/^\d+(\.\d+){3}$/.test(host)&&!/(^|\.)(localhost|local|internal|test|invalid|onion)$/.test(host)&&!host.endsWith('.local')&&!host.endsWith('.internal'),'图片下载地址不安全，已停止下载。',502);return u;
 }
-async function openResultImage(raw,requestSignal){
+async function openResultImage(raw,requestSignal,vector=false){
  const idle=new AbortController();
  const deadlines=[idle.signal,AbortSignal.timeout(requestSignal?240000:90000)];
  if(requestSignal)deadlines.push(requestSignal);
@@ -1621,11 +1668,11 @@ async function openResultImage(raw,requestSignal){
  const declaredType=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
  try{
   assert(response.ok,'图片地址暂时无法访问，请稍后重试下载。',502);
-  assert(response.body&&TYPES.has(declaredType),'返回的文件不是可下载的图片。',502);
+  assert(response.body&&(vector?[vectorType,'application/octet-stream','application/xml','text/xml'].includes(declaredType):TYPES.has(declaredType)),'返回的文件不是可下载的图片。',502);
   assert(Number(response.headers.get('content-length')||0)<=RESULT_IMAGE_LIMIT,'图片过大，暂时无法下载。',413);
  }catch(e){await response.body?.cancel().catch(()=>{});throw e;}
  const reader=response.body.getReader();
- const prefix=new Uint8Array(24),queued=[];
+ const prefix=new Uint8Array(vector?4096:24),queued=[];
  let size=0,type;
  async function read(){
   const part=await waitForBytes(()=>reader.read());
@@ -1642,7 +1689,11 @@ async function openResultImage(raw,requestSignal){
    prefix.set(value.subarray(0,prefix.length-offset),offset);
    queued.push(value);
   }
-  type=imageInfo(prefix.subarray(0,size)).type;
+  if(vector){
+   const head=new TextDecoder().decode(prefix.subarray(0,size));
+   assert(/^\s*(?:<\?xml\s[^?]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg(?:\s|>)/u.test(head),'分层 SVG 文件格式不正确。',502);
+   type=vectorType;
+  }else type=imageInfo(prefix.subarray(0,size)).type;
  }catch(e){await reader.cancel().catch(()=>{});throw e;}
  const body=new ReadableStream({
   async pull(controller){
@@ -1659,7 +1710,7 @@ async function openResultImage(raw,requestSignal){
 async function resultImageBytes(item) {
   let bytes,type;
   if(item.b64_json){assert(typeof item.b64_json==='string' && item.b64_json.length<=90*1024*1024,'图片过大，暂时无法下载。',413);try{const str=atob(item.b64_json);bytes=Uint8Array.from(str,c=>c.charCodeAt(0));}catch{throw new AppError('返回的图片内容无法读取。',502);}type=imageInfo(bytes).type;}
-  else if(item.url){const image=await openResultImage(item.url);type=image.type;bytes=new Uint8Array(await new Response(image.body).arrayBuffer());}
+  else if(item.url){const image=await openResultImage(item.url,undefined,item.vector===true);type=image.type;bytes=new Uint8Array(await new Response(image.body).arrayBuffer());}
   else throw new AppError('这次结果没有可下载的图片。',502);
   assert(bytes.byteLength<=RESULT_IMAGE_LIMIT,'图片过大，暂时无法保存。',413);
   return {bytes,type};
@@ -1677,7 +1728,7 @@ function removeDeletedImages(task,result){
 function savedResult(task){return {data:Array.from({length:task.result_count||task.count},(_,index)=>resultDeleted(task,index)?null:{saved:taskResults(task).some(f=>f.ready&&f.index===index)})};}
 async function archiveTaskResult(env,user,task,result) {
  try{
-  assert(Array.isArray(result?.data)&&result.data.length>0&&result.data.length<=16,'生图已完成，但服务未提供可保存的图片，请稍后重试保存。',502);
+  assert(Array.isArray(result?.data)&&result.data.length>0&&result.data.length<=imageResultLimit(task),'生图已完成，但服务未提供可保存的图片，请稍后重试保存。',502);
   assert(resultsBucket(env),'生成图片存储暂时不可用，请稍后重试保存。',503);
   await run(env.DB,'UPDATE tasks SET result_count=? WHERE id=? AND user_id=? AND results_ready=0',result.data.length,task.id,user.id);
   for(let index=0;index<result.data.length;index++){
@@ -1718,19 +1769,20 @@ async function storedImage(env,user,task,index) {
  return imageResponse(object.body,file.type,task.id,index);
 }
 function imageResponse(bytes,type,id,index){
- const ext=type==='image/jpeg'?'jpg':type.split('/')[1];
- return new Response(bytes,{headers:{'Content-Type':type,'Content-Disposition':`attachment; filename="image-meow-${id}-${index+1}.${ext}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','X-Accel-Buffering':'no'}});
+ const ext=type===vectorType?'svg':type==='image/jpeg'?'jpg':type.split('/')[1];
+ return new Response(bytes,{headers:{'Content-Type':type,'Content-Disposition':`attachment; filename="image-meow-${id}-${index+1}.${ext}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','X-Accel-Buffering':'no',...(type===vectorType?{'Content-Security-Policy':"sandbox; default-src 'none'"}:{})}});
 }
 async function downloadImage(env,user,workspace,id,index,req) {
- assert(Number.isInteger(index)&&index>=0&&index<16,'图片序号无效。');
- let task=await visibleTask(env,user,id,workspace);assert(task.mode!=='video','这条创作结果是视频。',404);assert(!resultDeleted(task,index),'这张图片已删除。',404);let stored=await storedImage(env,user,task,index);if(stored)return stored;
+ let task=await visibleTask(env,user,id,workspace);
+ assert(Number.isInteger(index)&&index>=0&&index<imageResultLimit(task),'图片序号无效。');
+ assert(task.mode!=='video','这条创作结果是视频。',404);assert(!resultDeleted(task,index),'这张图片已删除。',404);let stored=await storedImage(env,user,task,index);if(stored)return stored;
  let result;
  try{result=await taskResult(env,user,id,req,workspace,{archive:false});}
  catch(e){if(e instanceof AppError&&e.status===504)throw new AppError('暂时无法连接供应商获取原图，请稍后重试下载。',504);throw e;}
  assert(result.task.status==='succeeded','图片还没有生成完成或未保存的结果已过期。',409);
  task=await visibleTask(env,user,id,workspace);assert(!resultDeleted(task,index),'这张图片已删除。',404);stored=await storedImage(env,user,task,index);if(stored)return stored;
  const item=result.result?.data?.[index];assert(item&&(item.b64_json||item.url),'这张图片尚未保存，供应商结果也可能已过期。',404);
- if(!item.b64_json){const {body,type}=await openResultImage(item.url,req.signal);return imageResponse(body,type,id,index);}
+ if(!item.b64_json){const {body,type}=await openResultImage(item.url,req.signal,item.vector===true);return imageResponse(body,type,id,index);}
  const {bytes,type}=await resultImageBytes(item);return imageResponse(bytes,type,id,index);
 }
 // Only queries existing tasks; never submits a new paid generation.
