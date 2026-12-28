@@ -271,7 +271,7 @@ export function mountGraph(h){
    node.inputs=node.inputs.filter(input=>input!==source);
    if(node.mentions?.some(ref=>ref.key===source)){
     node.mentions=node.mentions.filter(ref=>ref.key!==source);
-    draft.sync(text?node.generationPrompt||'':node.prompt,node.mentions);
+    draft.sync(node[promptField]||'',node.mentions);
    }
    commit(before);
   }
@@ -306,8 +306,9 @@ export function mountGraph(h){
    field.append(output);panel.append(field);
   }
   const prompt=el('div','graph-editor-prompt');
+  const promptField=text?'generationPrompt':'prompt';
   const draft=mountPrompt(prompt,{
-   value:text?n.generationPrompt||'':n.prompt,mentions:n.mentions||[],
+   value:n[promptField]||'',mentions:n.mentions||[],
    placeholder:text?'输入提示词，可用 @ 引用参考图…':(video?'描述画面如何运动':'描述想生成的画面')+'，输入 @ 引用参考图…',
    resolveImage:src=>{const item=referenceImage(key,src);return item?.preview||item?.url;},
    onChange:()=>savePrompt()
@@ -376,18 +377,16 @@ export function mountGraph(h){
    if(focus)item.focus({preventScroll:true});
    item.scrollIntoView({block:'nearest'});
   }
-  function mentionAtCaret(){
+  function mentionAtCaret({value,mentions}=draft.read()){
    const {start,end}=draft.selection();
    if(start!==end)return null;
-   const {value,mentions}=draft.read();
    const from=mentions.reduce((offset,ref)=>ref.start+ref.name.length<=end?Math.max(offset,ref.start+ref.name.length):offset,0);
    const match=/[@＠]([^@＠\n，。！？、；]*)$/u.exec(value.slice(from,end));
    return match?{start:from+match.index,end,query:match[1]}:null;
   }
-  function savePrompt(){
+  function savePrompt({value,mentions}=draft.read()){
    const previous=box(key).mentions||[];
-   const {value,mentions}=draft.read();
-   change(key,{[text?'generationPrompt':'prompt']:value.slice(0,draft.maxLength),mentions:mentions.slice(0,80)},false);
+   change(key,{[promptField]:value.slice(0,draft.maxLength),mentions:mentions.slice(0,80)},false);
    if(mentions.length!==previous.length||mentions.some((ref,i)=>ref.key!==previous[i]?.key||ref.name!==previous[i]?.name))renderInputs();
    if(!text){
     const summary=b().nodes.get(key)?.querySelector('.graph-prompt');if(summary)summary.textContent=value;
@@ -551,21 +550,22 @@ export function mountGraph(h){
   panel.addEventListener('referenceschange',event=>{
    const node=record(key);
    if(!node)return;
-   if(event.detail?.restorePrompt)draft.sync(text?node.generationPrompt||'':node.prompt,node.mentions||[]);
+   if(event.detail?.restorePrompt)draft.sync(node[promptField]||'',node.mentions||[]);
    renderInputs();draft.refreshImages();
    if(popup?.asset&&popup.images!==JSON.stringify(mentionImages(key)))showAssets(popup.selection,menu.contains(document.activeElement));
   });
-  prompt.addEventListener('input',e=>{
-   savePrompt();if(e.isComposing)return;
-   const selection=mentionAtCaret();
-   if(selection&&(popup?.selection?.query!=null||/[@＠]/u.test(e.data??'')))showAssets(selection);
+  function updatePrompt(event){
+   if(event.isComposing)return;
+   const previous=box(key)[promptField]||'',current=draft.read();
+   savePrompt(current);
+   const selection=mentionAtCaret(current);
+   // Some keyboards commit text without exposing the inserted characters in event.data.
+   if(selection&&(popup?.selection?.query!=null||/[@＠]/u.test(event.data??'')||current.value[selection.start]!==previous[selection.start]))showAssets(selection);
    else if(popup?.asset)dismiss();
-   else if(!video&&!text&&draft.read().value.endsWith('/'))openTools(true);
-  });
-  prompt.addEventListener('compositionend',()=>{
-   const selection=mentionAtCaret();
-   if(selection&&(popup?.selection?.query!=null||selection.query===''))showAssets(selection);
-  });
+   else if(event.type==='input'&&!video&&!text&&current.value.endsWith('/'))openTools(true);
+  }
+  prompt.addEventListener('input',updatePrompt);
+  prompt.addEventListener('compositionend',updatePrompt);
   panel.addEventListener('keydown',e=>{
    if(e.isComposing)return;
    if(e.target===prompt&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();run.click();return;}
@@ -737,11 +737,15 @@ export function mountGraph(h){
   }
   return point;
  }
- function setInlineRequest(board,key,request,previous){
+ function setInlineRequest(board,key,request,previous,history){
   const node=board.layout[key];
   if(!node||node.deleted||node.request!==previous)return;
   node.request=request;
-  h.save(board,{[key]:node});
+  const patch={[key]:node};
+  for(const [taskKey,position] of Object.entries(history)){
+   if(!board.layout[taskKey]?.deleted)patch[taskKey]=board.layout[taskKey]=position;
+  }
+  h.save(board,patch);
  }
  async function generate(key,produced){
   const board=b(),node=ensure(key),n=structuredClone(node),settings={...app.defaults(),...n.settings};
@@ -775,15 +779,20 @@ export function mountGraph(h){
   if(!h.live(board)||b()!==board||box(key)?.hidden)throw Error('请在原画布中选择生成节点。');
   const mask=maskFiles.get(key);
   if(mask&&!files.length)throw Error('局部编辑需要先连接一张参考图。');
-  const id=crypto.randomUUID(),inline=usesMediaPreview(key,n)&&!n.request;
+  const id=crypto.randomUUID(),inline=usesMediaPreview(key,n);
   const resultKey=inline?key:'node:'+id;
-  const inputs=refs.flatMap(src=>{
-   const upstream=produced?.get(src);
-   return upstream&&box('node:'+upstream.idempotencyKey)?['node:'+upstream.idempotencyKey]:[src];
-  });
-  if(ownImage&&!inputs.includes(key))inputs.unshift(key);
-  if(inline)setInlineRequest(board,key,id,n.request);
+  const historyKey='task:'+n.request;
+  // The previous task stays in history without being drawn as a canvas node.
+  const previousPosition=inline&&n.request&&(box(historyKey)||{x:n.x,y:n.y,w:n.w});
+  const previousHistory=previousPosition?{[historyKey]:previousPosition}:{};
+  const hiddenHistory=previousPosition?{[historyKey]:{...previousPosition,hidden:true}}:{};
+  if(inline)setInlineRequest(board,key,id,n.request,hiddenHistory);
   else{
+   const inputs=refs.flatMap(src=>{
+    const upstream=produced?.get(src);
+    return upstream&&box('node:'+upstream.idempotencyKey)?['node:'+upstream.idempotencyKey]:[src];
+   });
+   if(ownImage&&!inputs.includes(key))inputs.unshift(key);
    const result={...nextTo(key,nodeWidth),w:nodeWidth,kind:n.kind,title:labels[n.kind]+'作品',prompt:n.prompt,inputs,mentions:n.mentions,settings,request:id,generatedFrom:key};
    board.layout[resultKey]=result;h.save(board,{[resultKey]:result});
   }
@@ -797,7 +806,7 @@ export function mountGraph(h){
   }finally{
    if(h.live(board)){
     if(!task(id)){
-     if(inline)setInlineRequest(board,key,n.request,id);
+     if(inline)setInlineRequest(board,key,n.request,id,previousHistory);
      else if(!board.layout[resultKey].deleted){board.layout[resultKey].hidden=true;h.save(board,{[resultKey]:board.layout[resultKey]});}
     }else if(!inline&&board===b()){
      const keys=[resultKey,...[...variants.keys()].filter(key=>variants.get(key).task.idempotencyKey===id)];

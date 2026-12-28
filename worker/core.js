@@ -567,6 +567,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.28.2',date:'2026-12-28',title:'修复参考图引用与画布结果回填',
+ changes:['在画布生成编辑器中直接键入 @ 或全角 ＠ 可打开参考图菜单，中文输入法确认输入后也支持按文件名或节点标题筛选。','画布中的图片和视频生成框会就地显示新结果，再次生成也会更新同一个框。']
+},{
  version:'2026.12.28.1',date:'2026-12-28',title:'即图视频参考图改用限时链接',
  changes:['聊天和画布提交即图视频时，参考图通过限时链接传给即图。重新编辑已保存的参考图，或从画布选取已上传的图片时，直接使用服务器已有的文件。']
 },{

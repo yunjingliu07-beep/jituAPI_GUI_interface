@@ -128,6 +128,7 @@ export function mountCanvas(app){
  function taskNode(t,index){
   const refs=t.references||[];
   if(graph.owns(t))return;
+  if(current.layout[taskKey(t)]?.hidden){graph.renderTask(t);return;}
   refs.forEach((ref,i)=>{
    const key='ref:'+t.id+':'+ref.index;
    if(!current.layout[key]?.deleted&&!graph.renderAsset(key))assetNode({id:t.id+':'+ref.index,name:(ref.kind==='mask'?'遮罩 · ':'参考 · ')+ref.name,filename:ref.name,type:ref.type,url:'/api/tasks/'+t.id+'/references/'+ref.index,x:-300*Math.floor(i/2),y:index*660+i%2*312},key);
