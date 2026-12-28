@@ -165,6 +165,9 @@ function graphNodeData(value){
   data.generatedFrom=value.generatedFrom;
  }
  if(value.request){assert(/^[a-f0-9-]{36}$/.test(value.request),'任务编号无效');data.request=value.request;}
+ if(value.kind==='video'&&value.videoVersion){
+  assert(/^[a-f0-9-]{36}$/.test(value.videoVersion),'视频版本编号无效');data.videoVersion=value.videoVersion;
+ }
  if(value.media){
   assert(mediaPath.test(value.media.url)&&(['image','video','audio'].includes(String(value.media.type).split('/')[0])||jituReferenceFormat({type:value.media.type})?.kind==='file'),'素材地址无效');
   data.media={url:value.media.url,type:String(value.media.type).slice(0,80),name:String(value.media.name||value.title).slice(0,180)};
@@ -381,6 +384,10 @@ async function handleCanvas(req,env,user,id,assetId){
      if(data.inputs)data.inputs=data.inputs.filter(input=>!layout[input]?.deleted);
      if(data.mentions)data.mentions=data.mentions.filter(mention=>!layout[mention.key]?.deleted);
      for(const field of ['group','generatedFrom'])if(layout[data[field]]?.deleted)delete data[field];
+     if(v.videoOwner!=null){
+      assert(/^task:[a-f0-9-]{36}$/.test(key)&&/^node:[a-f0-9-]{36}$/.test(v.videoOwner),'视频版本归属无效');
+      data.videoOwner=v.videoOwner;
+     }
      layout[key]={x:v.x,y:v.y,w:v.w,hidden:v.hidden===true,...data};
     }
    }
@@ -567,6 +574,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.28.3',date:'2026-12-28',title:'画布视频版本历史',
+ changes:['视频框右上角显示生成版本数量。点击可查看历史并切换当前视频，同时恢复该次生成的提示词、已保存参考素材和参数。','能找到原生成节点的旧「视频作品」会合并到同一框的版本历史中。']
+},{
  version:'2026.12.28.2',date:'2026-12-28',title:'修复参考图引用与画布结果回填',
  changes:['在画布生成编辑器中直接键入 @ 或全角 ＠ 可打开参考图菜单，中文输入法确认输入后也支持按文件名或节点标题筛选。','画布中的图片和视频生成框会就地显示新结果，再次生成也会更新同一个框。']
 },{
