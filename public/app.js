@@ -20,6 +20,7 @@ const running=t=>['submitting','unknown','queued','running'].includes(t.status);
 let user=null,apiKey='',authMode='login',activeId=null,epoch=0,openSetting=null,pollTimer=null,polling=false,toastTimer=null,searchTimer=null;
 let threads=new Map(),tasks=new Map(),runtimes=new Map(),pending=new Map(),images=new Map(),querying=new Set();
 let inputSnapshots=new Map();
+const savedImageFiles=new WeakMap();
 const deletedTaskRequests=new Set();
 let restoredWorkspace=false;
 function rememberBoard(){if(user){try{localStorage.setItem(historyKey(),activeId)}catch{}}}
@@ -401,6 +402,12 @@ function renderTurn(task,article,{canvas=false}={}){const rt=runtime(task.id);co
  article.querySelector('[data-continue]')?.addEventListener('click',continueConversation);article.querySelector('[data-reuse]')?.addEventListener('click',()=>reeditTask(task));article.querySelector('[data-copy]')?.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(task.prompt);toast('已复制提示词')}catch{toast('可以选中上方提示词进行复制')}});article.querySelector('[data-restore]')?.addEventListener('click',()=>{const submission=pending.get(task.idempotencyKey);if(submission)submitGeneration(submission)});
 }
 function download(url,name){const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove()}
+async function savedReferenceFile(path,name,type){
+ const blob=await api(path,{blob:true});
+ const file=new File([blob],name,{type:type||blob.type});
+ if(file.type.startsWith('image/')&&/^\/api\/(?:canvas\/[a-f0-9-]{36}\/[a-f0-9-]{36}|tasks\/[a-f0-9-]{36}\/references\/\d{1,2})$/.test(path))savedImageFiles.set(file,path);
+ return file;
+}
 function useImage(task,index){const item=images.get(task.id+':'+index);if(!item?.blob)return;const t=current();t.restoreToken=Symbol('generated-image');t.loadingInputs=false;t.inputRestoreError=null;t.editingTaskId=null;if(t.maskURL)URL.revokeObjectURL(t.maskURL);t.mask=null;t.maskURL=null;if(t.fileURLs.length)t.fileURLs.forEach(URL.revokeObjectURL);t.files=[new File([item.blob],`image-meow-reference.${item.ext}`,{type:item.blob.type})];t.fileURLs=t.files.map(URL.createObjectURL);t.settings.mode='edit';$('#mode').value='edit';$('#mask-field').hidden=true;renderSettings();renderFiles();updateSize();$('#prompt').value='';t.draft='';updateComposerState();$('#prompt').placeholder='描述想对这张图片做的修改…';$('#prompt').focus();toast('已将这张作品设为参考图，请描述想做的修改。')}
 async function reeditTask(task){
  board?.open();
@@ -423,7 +430,7 @@ async function reeditTask(task){
   if(refs.length){
    const restored=[];
    // Bound memory use for multi-reference tasks by downloading one original at a time.
-   for(const ref of refs){const blob=await api(`/api/tasks/${task.id}/references/${ref.index}`,{blob:true});if(threads.get(t.id)!==t||t.restoreToken!==requestToken)return;restored.push({kind:ref.kind,file:new File([blob],ref.name,{type:ref.type})})}
+   for(const ref of refs){const file=await savedReferenceFile(`/api/tasks/${task.id}/references/${ref.index}`,ref.name,ref.type);if(threads.get(t.id)!==t||t.restoreToken!==requestToken)return;restored.push({kind:ref.kind,file})}
    if(threads.get(t.id)!==t||t.restoreToken!==requestToken)return;
    t.files=restored.filter(r=>r.kind!=='mask').map(r=>r.file);t.mask=restored.find(r=>r.kind==='mask')?.file||null;
   }else if(snapshot){t.files=[...snapshot.files];t.mask=snapshot.mask||null}
@@ -837,7 +844,8 @@ async function submitGeneration(submission){if(!requireKey())return;const t=thre
   for(const [name,value] of Object.entries(submission.p))body.set(name,typeof value==='object'?JSON.stringify(value):String(value));
   for(const f of submission.files){
    const kind=jitu?jituReferenceFormat(f).kind:mediaKind(f);
-   body.append(!video&&kind==='image'&&submission.provider!=='toapis'&&submission.files.length>1?'image[]':kind,f);
+   const savedPath=jitu&&kind==='image'?savedImageFiles.get(f):null;
+   body.append(!video&&kind==='image'&&submission.provider!=='toapis'&&submission.files.length>1?'image[]':kind,savedPath?JSON.stringify({path:savedPath,name:f.name.slice(0,240)}):f);
   }
   if(submission.mask)body.set('mask',submission.mask);
  }
@@ -942,6 +950,6 @@ function imageResult(task,index,retry=false){
  }
  return images.get(key);
 }
-const board=isCanvas?(await import('/canvas.js')).mountCanvas({imageResult,applyCanvasDeletion,api,icon,ratioPreview,modelName,current,submitGraphNode,submitGraphText,localTaskTimedOut,requireKey,defaults,modelID,choiceName,modelChoices,splitModel,videoInputOptions,videoInputNames,profileFor,allTasks:()=>[...tasks.values()],threads:()=>[...threads.values()],switchThread,renameConversation,setSidebarOpen,openGuide,reedit:reeditTask,deleteBoard:id=>{menuConversationId=id;$('#menu-delete').click()},download,downloadResultImage,rows:()=>threadTasks(activeId),user:()=>user,ensure:ensureRemoteConversation,requireUser,addFiles,renderFiles,updateComposerState,renderTurn,previewImage,toast,refreshStorage,renderSettings,updateSize}):null;
+const board=isCanvas?(await import('/canvas.js')).mountCanvas({imageResult,applyCanvasDeletion,api,savedReferenceFile,icon,ratioPreview,modelName,current,submitGraphNode,submitGraphText,localTaskTimedOut,requireKey,defaults,modelID,choiceName,modelChoices,splitModel,videoInputOptions,videoInputNames,profileFor,allTasks:()=>[...tasks.values()],threads:()=>[...threads.values()],switchThread,renameConversation,setSidebarOpen,openGuide,reedit:reeditTask,deleteBoard:id=>{menuConversationId=id;$('#menu-delete').click()},download,downloadResultImage,rows:()=>threadTasks(activeId),user:()=>user,ensure:ensureRemoteConversation,requireUser,addFiles,renderFiles,updateComposerState,renderTurn,previewImage,toast,refreshStorage,renderSettings,updateSize}):null;
 activeId=newThread();render();updateIdentity();renderStorage();try{updateFeed=await api('/api/updates');}catch{}try{authConfig=await api('/api/config');selectAuth(authMode);}catch{$('#auth-service-note').textContent='暂时无法确认邮件服务状态，请稍后重试。';}try{const d=await api('/api/me');user=d.user;updateIdentity();if(user){await loadAPIProfiles();await refreshStorage(false);await loadHistory();if(!hasSeenGuide())openGuide(false)}else if(!hasSeenGuide())openGuide(false)}catch(e){toast(e.message)}
 announcementsReady=true;queueAnnouncements();

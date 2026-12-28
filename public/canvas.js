@@ -178,7 +178,7 @@ export function mountCanvas(app){
    const blob=await new Promise(resolve=>frame.toBlob(resolve,'image/jpeg',.94));if(!blob)throw Error('读取视频帧失败。');
    return new File([blob],a.name+'-'+video.currentTime.toFixed(2)+'s.jpg',{type:blob.type});
   }
-  const blob=await app.api(a.url||path(current)+'/'+a.id,{blob:true});return new File([blob],a.name,{type:blob.type});
+  return app.savedReferenceFile(a.url||path(current)+'/'+a.id,a.name);
  }
  async function choose(el,append){
   const b=current,t=b.thread;if(t.loadingInputs)return;

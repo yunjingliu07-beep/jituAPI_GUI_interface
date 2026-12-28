@@ -17,7 +17,7 @@ export async function createServer({origin,dataDir,vaultKey,resendApiKey,emailFr
  const configuredOrigins=origin===WORKSPACE_ORIGINS.home?Object.values(WORKSPACE_ORIGINS):[origin];
  const allowedHosts=new Map(configuredOrigins.map(value=>[new URL(value).host,value]));
  const assets=await loadStaticAssets(new URL('../public/',import.meta.url));
- const DB=openDatabase(dataDir),env={DB,API_VAULT_KEY:vaultKey,RESEND_API_KEY:resendApiKey,EMAIL_FROM:emailFrom,BUCKET:localBucket(resolve(dataDir,'references')),RESULTS_BUCKET:localBucket(dataDir)};
+ const DB=openDatabase(dataDir),env={DB,API_VAULT_KEY:vaultKey,RESEND_API_KEY:resendApiKey,EMAIL_FROM:emailFrom,BUCKET:localBucket(resolve(dataDir,'references')),RESULTS_BUCKET:localBucket(dataDir),JITU_VIDEO_REFERENCE_ORIGIN:publicURL.origin};
  const maintenance=await maintainExistingStorage(env);
  if(maintenance.failures)console.warn('Some account storage cleanup remains pending; it will retry on account access.');
  const timeoutSweep=setInterval(()=>{expireTimedOutTasks(env).catch(()=>console.warn('Task timeout cleanup will retry.'));},1000);

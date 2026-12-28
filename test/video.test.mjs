@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHandler,sha,syncPendingResults} from '../worker/core.js';
 import {localDB} from '../scripts/d1-local.mjs';
-import {mockBucket} from './fixtures.mjs';
+import {PNG,mockBucket} from './fixtures.mjs';
 import {applyModel} from '../public/providers.js';
 import {jituVideoRequest,jituVideoSeconds} from '../public/jitu-video.js';
 
@@ -41,9 +41,9 @@ async function setup(t,upstream) {
  const fetch=globalThis.fetch;
  globalThis.fetch=async(url,opts)=>upstream(String(url),opts);
  t.after(()=>{globalThis.fetch=fetch;db.raw.close();});
- const request=(path,{body,headers={},cookie='__Host-jitu='+token}={})=>{
+ const request=(path,{body,headers={},cookie='__Host-jitu='+token,method=body?'POST':'GET'}={})=>{
   const multipart=body instanceof FormData;
-  return handler.fetch(new Request(origin+path,{method:body?'POST':'GET',
+  return handler.fetch(new Request(origin+path,{method,
    headers:{origin,cookie,...(body&&!multipart?{'Content-Type':'application/json'}:{}),...headers},
    body:body?(multipart?body:JSON.stringify(body)):undefined}),env,{});
  };
@@ -56,6 +56,55 @@ async function setup(t,upstream) {
  };
  return {create,request,saveProfile,db,env,bucket};
 }
+
+test('Jitu receives signed image links in order and can read only the selected files',async t=>{
+ const requests=[];
+ const app=await setup(t,(url,options)=>{
+  assert.equal(url,'https://www.jituapi.cn/v1/videos');
+  requests.push(JSON.parse(options.body));
+  return Response.json({id:`video-${requests.length}`,status:'completed'},{status:202});
+ });
+ app.env.JITU_VIDEO_REFERENCE_ORIGIN=origin;
+ const external='https://images.example/external.png';
+ const form=new FormData();
+ for(const [key,value] of Object.entries({model:'muse2.0',prompt:'[图1] [图2]',duration:20,resolution:'1080p',aspect_ratio:'16:9',images:JSON.stringify([external])}))form.set(key,String(value));
+ form.set('image',new File([PNG],'original.png',{type:'image/png'}));
+ const response=await app.create(form);
+ assert.equal(response.status,202);
+ const {task}=await response.json();
+ const [signed,second]=requests[0].images;
+ assert.equal(second,external);
+ assert.deepEqual({...requests[0],images:undefined},{model:'muse2.0',prompt:'[图1] [图2]',duration:20,resolution:'1080p',aspect_ratio:'16:9',images:undefined});
+ const url=new URL(signed);
+ assert.equal(url.origin,origin);
+ assert.ok(url.pathname.endsWith('/0.png'));
+ assert.ok(!JSON.stringify(task).includes(url.searchParams.get('signature')));
+ const download=await app.request(url.pathname+url.search,{cookie:''});
+ assert.equal(download.status,200);
+ assert.equal(download.headers.get('cache-control'),'private, no-store');
+ assert.equal(download.headers.get('content-type'),'image/png');
+ assert.deepEqual(Buffer.from(await download.arrayBuffer()),PNG);
+ const head=await app.request(url.pathname+url.search,{cookie:'',method:'HEAD'});
+ assert.equal(head.status,200);
+ assert.equal(head.headers.get('content-length'),String(PNG.length));
+ assert.equal(await head.text(),'');
+ assert.equal((await app.request(url.pathname,{cookie:''})).status,404);
+ assert.equal((await app.request(url.pathname.replace('/0.png','/1.png')+url.search,{cookie:''})).status,404);
+
+ form.set('image',JSON.stringify({path:`/api/tasks/${task.id}/references/0`,name:task.references[0].name}));
+ const reuse=await app.create(form);
+ assert.equal(reuse.status,202);
+ assert.equal((await reuse.json()).task.references[0].name,'original.png');
+ const reusedURL=new URL(requests[1].images[0]);
+ assert.notEqual(reusedURL.pathname,url.pathname);
+ assert.equal(requests[1].images[1],external);
+ const reused=await app.request(reusedURL.pathname+reusedURL.search,{cookie:''});
+ assert.deepEqual(Buffer.from(await reused.arrayBuffer()),PNG);
+
+ const expiry=Number(url.searchParams.get('expires'));
+ t.mock.method(Date,'now',()=>expiry*1000);
+ assert.equal((await app.request(url.pathname+url.search,{cookie:''})).status,404);
+});
 
 test('video uses the original key and streams private Range responses',async t=>{
  const mediaPath='/api/tasks/';

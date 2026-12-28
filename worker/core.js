@@ -6,6 +6,9 @@ const LIMIT = 50 * 1024 * 1024;
 const RESULT_IMAGE_LIMIT = 64 * 1024 * 1024;
 const VIDEO_STATUSES = {queued:'queued',pending:'queued',running:'running',processing:'running',in_progress:'running',completed:'succeeded',succeeded:'succeeded',failed:'failed',cancelled:'failed',canceled:'failed',expired:'expired',unknown:'unknown'};
 const VIDEO_UNKNOWN = '即图尚未确认这次视频提交，费用可能仍处于预占状态。请在即图控制台核对，避免重复提交。';
+// 即图 documents a 90-minute delivery deadline after acceptance.
+const JITU_VIDEO_REFERENCE_TTL = 95 * 60;
+const jituVideoReferencePath = /^\/api\/jitu-video-references\/([a-f0-9-]{36})\/(\d{1,2})\.([a-z]+)$/;
 const enc = new TextEncoder();
 const now = () => Math.floor(Date.now() / 1000);
 const uid = () => crypto.randomUUID();
@@ -27,7 +30,7 @@ export async function passwordMatches(password, stored) {
 }
 function validatePassword(p) { assert(typeof p === 'string' && p.length >= 10 && p.length <= 128, '密码请使用 10 至 128 个字符。'); }
 export function validEmail(raw) { const email = String(raw || '').trim().toLowerCase(); assert(email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), '请填写有效的邮箱地址。'); return email; }
-function safeMessage(value, fallback) { const s = typeof value === 'string' ? value : value?.message; return typeof s==='string'&&s ? s.replace(/sk-[A-Za-z0-9_-]+/g, '[密钥已隐藏]').slice(0, 600) : fallback; }
+function safeMessage(value, fallback) { const s = typeof value === 'string' ? value : value?.message; return typeof s==='string'&&s ? s.replace(/sk-[A-Za-z0-9_-]+/g, '[密钥已隐藏]').replace(/https?:\/\/[^\s/"'<>]+\/api\/jitu-video-references\/[^\s"'<>]+/g, '[参考图链接已隐藏]').slice(0, 600) : fallback; }
 function json(data, status = 200, headers = {}) { return new Response(JSON.stringify(data), {status, headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers}}); }
 async function bodyJSON(req, max = 16384) { assert(Number(req.headers.get('content-length') || 0) <= max,'提交内容过大。',413); const text = await new Response(limitedBody(req.body,max)).text(); assert(enc.encode(text).length <= max,'提交内容过大。',413); try { return JSON.parse(text); } catch { throw new AppError('提交内容无法读取，请刷新页面重试。'); } }
 function limitedBody(body,max) { if(!body)return null;let bytes=0;return body.pipeThrough(new TransformStream({transform(chunk,controller){bytes+=chunk.byteLength;if(bytes>max)throw new AppError('提交内容过大，请减少图片或文字。',413);controller.enqueue(chunk);}})); }
@@ -564,6 +567,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.28.1',date:'2026-12-28',title:'即图视频参考图改用限时链接',
+ changes:['聊天和画布提交即图视频时，参考图通过限时链接传给即图。重新编辑已保存的参考图，或从画布选取已上传的图片时，直接使用服务器已有的文件。']
+},{
  version:'2026.12.27.6',date:'2026-12-27',title:'新增 ToAPIs Muse Video 2',
  changes:['聊天和画布的视频模型菜单新增 ToAPIs：Muse Video 2。支持 720p、4–30 秒视频，可使用提示词、参考素材、首帧或首尾帧。']
 },{
@@ -895,6 +901,47 @@ async function downloadReference(env,user,workspace,id,index) {
   const object=await env.BUCKET.get(reference.key);assert(object,'这张原参考图暂时无法读取，请重新上传或稍后重试。',404);
   return new Response(object.body,{headers:{'Content-Type':reference.type,'Content-Length':String(reference.size),'Content-Disposition':`attachment; filename="reference-${index+1}.${reference.type==='image/jpeg'?'jpg':reference.type.split('/')[1]}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
 }
+function referenceExtension(type) {
+ return type==='image/jpeg'?'jpg':type.split('/')[1];
+}
+async function jituVideoReferenceKey(env) {
+ const key=await crypto.subtle.importKey('raw',unhex(env.API_VAULT_KEY), 'HKDF', false, ['deriveKey']);
+ return crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt:new Uint8Array(),info:enc.encode('image-meow/jitu-video-reference/v1')},key,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+}
+function jituVideoReferenceMessage(env,path,expires) {
+ return enc.encode(`${env.JITU_VIDEO_REFERENCE_ORIGIN}${path}\n${expires}`);
+}
+async function addJituVideoReferenceLinks(env,task,payload) {
+ const images=taskReferences(task).filter(ref=>ref.kind==='image');
+ if(!images.length)return;
+ const key=await jituVideoReferenceKey(env),expires=now()+JITU_VIDEO_REFERENCE_TTL;
+ const links=await Promise.all(images.map(async ref=>{
+  const path=`/api/jitu-video-references/${task.id}/${ref.index}.${referenceExtension(ref.type)}`;
+  const signature=await crypto.subtle.sign('HMAC',key,jituVideoReferenceMessage(env,path,expires));
+  const url=new URL(path,env.JITU_VIDEO_REFERENCE_ORIGIN);
+  url.search=new URLSearchParams({expires:String(expires),signature:hex(signature)});
+  return url.href;
+ }));
+ payload.images=[...links,...(payload.images||[])];
+}
+async function readJituVideoReference(req,env,url,match) {
+ const notFound='参考图链接无效或已过期。';
+ const expires=url.searchParams.get('expires'),signature=url.searchParams.get('signature');
+ assert(env.JITU_VIDEO_REFERENCE_ORIGIN===url.origin&&['GET','HEAD'].includes(req.method)&&match&&
+  /^\d{10}$/.test(expires||'')&&Number(expires)>now()&&/^[a-f0-9]{64}$/.test(signature||''),notFound,404);
+ const [,id,index,extension]=match;
+ const valid=await crypto.subtle.verify('HMAC',await jituVideoReferenceKey(env),unhex(signature),jituVideoReferenceMessage(env,url.pathname,expires));
+ assert(valid,notFound,404);
+ const task=await one(env.DB,`SELECT t.reference_files FROM tasks t ${taskConversationJoin}
+  WHERE t.id=? AND t.provider='jitu' AND t.mode='video' AND t.references_ready=1 AND c.deleted_at IS NULL`,id);
+ const ref=task&&taskReferences(task).find(ref=>ref.index===Number(index)&&ref.kind==='image'&&referenceExtension(ref.type)===extension);
+ assert(ref,notFound,404);
+ const object=await env.BUCKET.get(ref.key,{range:{offset:0,length:ref.size}});
+ assert(object,notFound,404);
+ const headers={'Content-Type':ref.type,'Content-Length':String(ref.size),'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
+ if(req.method==='HEAD')await object.body?.cancel?.();
+ return new Response(req.method==='HEAD'?null:object.body,{headers});
+}
 function videoStatus(raw,fallback=null) {
  return typeof raw==='string'&&Object.hasOwn(VIDEO_STATUSES,raw)?VIDEO_STATUSES[raw]:fallback;
 }
@@ -916,7 +963,23 @@ function videoDataURL(bytes,type){
  for(let offset=0;offset<bytes.length;offset+=24_576)base64+=btoa(String.fromCharCode(...bytes.subarray(offset,offset+24_576)));
  return `data:${type};base64,${base64}`;
 }
-async function readVideoInput(req) {
+async function storedVideoImage(upload,req,env,user,workspace,remaining) {
+ let source,name;
+ try{({path:source,name}=JSON.parse(upload));}catch{}
+ assert(typeof source==='string'&&typeof name==='string'&&name.length<=240,'参考图来源无效，请重新选择。');
+ const task=source.match(/^\/api\/tasks\/([a-f0-9-]{36})\/references\/(\d{1,2})$/);
+ const board=workspace==='canvas'&&source.match(/^\/api\/canvas\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/);
+ assert(task||board,'参考图来源无效，请重新选择。');
+ const response=task?await downloadReference(env,user,workspace,task[1],Number(task[2])):
+  await handleCanvas(new Request(new URL(source,req.url)),env,user,board[1],board[2]);
+ const type=response.headers.get('Content-Type');
+ if(!type?.startsWith('image/')||Number(response.headers.get('Content-Length'))>remaining){
+  await response.body?.cancel();throw new AppError('已保存的参考图格式不受支持，或大小超过 16 MiB。',413);
+ }
+ return new File([await response.blob()],name,{type});
+}
+async function readVideoInput(req,env,user,workspace) {
+ const linkImages=!!env.JITU_VIDEO_REFERENCE_ORIGIN;
  const max=JITU_VIDEO_UPLOAD_LIMIT+65_536;
  const multipart=(req.headers.get('content-type')||'').startsWith('multipart/form-data');
  let input,form;
@@ -962,7 +1025,9 @@ async function readVideoInput(req) {
   if(kind==='image'&&input.input_reference!=null&&input.input_reference!=='')urls.unshift(videoReferenceURL(input.input_reference));
   const uploads=form?[...form.getAll(kind),...form.getAll(kind+'[]')]:[];
   const values=[];
-  for(const source of uploads){
+  assert(mediaKeys.length+uploads.length+urls.length<=10,'即图视频参考素材合计最多 10 个。');
+  for(const upload of uploads){
+   const source=kind==='image'&&typeof upload==='string'?await storedVideoImage(upload,req,env,user,workspace,JITU_VIDEO_UPLOAD_LIMIT-total):upload;
    assert(source&&typeof source.arrayBuffer==='function'&&source.size>0,'请选择有效的参考素材。');
    total+=source.size;
    assert(total<=JITU_VIDEO_UPLOAD_LIMIT,'视频参考素材上传合计不能超过 16 MiB。',413);
@@ -974,7 +1039,7 @@ async function readVideoInput(req) {
    const hash=await sha(bytes);
    referenceInputs.push({file,kind,hash});
    mediaKeys.push([kind,hash]);
-   values.push(videoDataURL(bytes,format.type));
+   if(!linkImages||kind!=='image')values.push(videoDataURL(bytes,format.type));
   }
   settings[setting]=urls.join('\n');
   assert(settings[setting].length<=4096,'同一类型的参考素材链接合计不能超过 4096 个字符。',413);
@@ -986,7 +1051,7 @@ async function readVideoInput(req) {
  const {images,videos,audios,files,...parameters}=payload;
  const legacyFingerprints=input.seconds!=null&&input.duration==null&&!payload.extra&&timeout==null&&!delivery.resolution&&!delivery.size&&
   mediaKeys.length<=1&&mediaKeys.every(([kind])=>kind==='image')?[String(input.seconds),...mediaKeys.map(([,value])=>value)]:null;
- return {p,conversationId:input.conversationId,uiSettings,taskSettings,forward:JSON.stringify(payload),fingerprints:[parameters,mediaKeys],legacyFingerprints,referenceInputs};
+ return {p,conversationId:input.conversationId,uiSettings,taskSettings,payload,fingerprints:[parameters,mediaKeys],legacyFingerprints,referenceInputs};
 }
 async function toapisFetch(path,key,options={}){
  try{
@@ -1198,13 +1263,13 @@ async function createTask(req,env,user,workspace,video=false) {
   assert(!requestedProvider||requestedProvider===provider,'请选择与模型供应商一致的 API 密钥。',422);
   assert(Number(req.headers.get('content-length')||0)<=LIMIT,'上传总大小不能超过 50 MiB。',413);
   let p, forward, headers={}, fingerprints=[],conversationId=null,uiSettings=null,taskSettings=null,legacyFingerprints=null,referenceInputs=[];
-  let toapisInput;
+ let toapisInput,jituVideoPayload;
   if(isToapis){
    toapisInput=await readToapisInput(req,video);
    ({p,fingerprints,conversationId,uiSettings,taskSettings,referenceInputs}=toapisInput);
    headers['Content-Type']='application/json';
   }else if(video){
-   ({p,forward,fingerprints,legacyFingerprints,conversationId,uiSettings,taskSettings,referenceInputs}=await readVideoInput(req));
+   ({p,payload:jituVideoPayload,fingerprints,legacyFingerprints,conversationId,uiSettings,taskSettings,referenceInputs}=await readVideoInput(req,env,user,workspace));
    headers['Content-Type']='application/json';
   }else if((req.headers.get('content-type')||'').startsWith('multipart/form-data')) {
     let form;try {form=await new Response(limitedBody(req.body,LIMIT),{headers:{'Content-Type':req.headers.get('content-type')}}).formData();} catch(e) {if(e instanceof AppError)throw e;throw new AppError('图片上传不完整，请重新选择图片。');}
@@ -1271,6 +1336,10 @@ async function createTask(req,env,user,workspace,video=false) {
   await expireTimedOutTasks(env,user.id);
   task=await visibleTask(env,user,task.id);
   if(task.status==='timed_out')return json({task:publicTask(task)});
+  if(jituVideoPayload){
+   if(env.JITU_VIDEO_REFERENCE_ORIGIN)await addJituVideoReferenceLinks(env,task,jituVideoPayload);
+   forward=JSON.stringify(jituVideoPayload);
+  }
   if(video||isToapis){
    // A local submission can claim the paid request only once.
    const claimed=await one(env.DB,`UPDATE tasks SET status='unknown',error=?,updated_at=?,next_upstream_query=? WHERE id=? AND status='submitting' RETURNING id`,isToapis?TOAPIS_UNCONFIRMED:VIDEO_UNKNOWN,now(),isToapis?now()+120:null,task.id);
@@ -1722,6 +1791,7 @@ export function createHandler(assets) {
         if(!asset)return new Response('页面不存在',{status:404});
         return new Response(req.method==='HEAD'?null:asset.content,{headers:{'Content-Type':asset.type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://chatgpt.com https://*.chatgpt.com"}});
       }
+      if(path.startsWith('/api/jitu-video-references/'))return await readJituVideoReference(req,env,url,path.match(jituVideoReferencePath));
       const hostMode=workspaceForOrigin(url.origin);
       // Previews can serve both workspaces on one host. Production routes stay pinned to their host.
       if(chatPath)assert(!hostMode||hostMode==='chat','没有找到这个功能。',404);
