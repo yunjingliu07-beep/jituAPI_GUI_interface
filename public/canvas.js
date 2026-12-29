@@ -260,7 +260,7 @@ export function mountCanvas(app){
   const dialog=element('dialog','graph-delete-dialog');
   const title=element('h2','',targets.length===1?'删除这个节点？':'删除 '+targets.length+' 个节点？');
   title.id='delete-node-title';dialog.setAttribute('aria-labelledby',title.id);
-  const description=element('p','','删除后将从画布和个人空间清理所选内容，此操作无法撤销。');
+  const description=element('p','','删除后将从画布和个人空间清理所选内容及节点内保存的文本、脚本和音频版本，此操作无法撤销。');
   const error=element('p','inline-error');error.setAttribute('role','alert');
   const actions=element('div','dialog-button-row');
   const cancel=button('取消',()=>dialog.close(),'secondary');

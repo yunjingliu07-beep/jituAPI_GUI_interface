@@ -280,6 +280,34 @@ test('canvas uploads, layout patches, ownership, quota and deletion',async()=>{
  assert.equal((await a.req(path+'/'+assetId)).status,404);
 });
 
+test('canvas persists selected media versions and independently stored text revisions',async()=>{
+ const a=app();
+ try{
+  await login(a);
+  const id=crypto.randomUUID(),request=crypto.randomUUID(),versionId=crypto.randomUUID();
+  const path='/api/canvas/'+id,image='node:'+crypto.randomUUID(),text='node:'+crypto.randomUUID();
+  const revision='version:'+versionId,oldTask='task:'+request;
+  const frame={x:30,y:40,w:320},ref={key:image,media:{url:'/api/tasks/'+crypto.randomUUID()+'/images/2',type:'image/png',name:'参考图'}};
+  assert.equal((await a.req('/api/conversations',{id,title:'画布版本'})).status,201);
+  const layout={
+   [image]:{...frame,kind:'image',title:'图片',prompt:'当前图片',inputs:[],versionId:request+':2'},
+   [text]:{...frame,kind:'text',title:'文本',prompt:'当前正文',inputs:[image],versionId},
+   [revision]:{...frame,hidden:true,historyOwner:text,kind:'text',title:'文本',prompt:'历史正文',generationPrompt:'历史提示词',inputs:[image],textReferences:[ref],settings:{textModel:'gpt-6.2-sol',textMaxTokens:40}},
+   [oldTask]:{...frame,hidden:true,historyOwner:image}
+  };
+  assert.equal((await a.req(path,layout,{method:'PATCH'})).status,200);
+  const saved=(await (await a.req(path)).json()).layout;
+  assert.equal(saved[image].versionId,request+':2');
+  assert.equal(saved[text].versionId,versionId);
+  assert.deepEqual(saved[revision],layout[revision]);
+  assert.deepEqual(saved[oldTask],layout[oldTask]);
+  const removed=await a.req(path,{keys:[text]},{method:'DELETE'});
+  assert.equal(removed.status,200);
+  assert.deepEqual((await removed.json()).layout[revision],{deleted:true,hidden:true});
+  assert.equal((await (await a.req(path)).json()).layout[image].versionId,request+':2');
+ }finally{a.db.raw.close();}
+});
+
 test('saved canvas workflows preserve node references and are private to their owner',async()=>{
  const a=app();await login(a);
  const created=await a.req('/api/canvas-library',{title:'参考生图到视频',kind:'workflow'});

@@ -23,8 +23,9 @@ const button=(text,action)=>{const item=el('button','',text);item.type='button';
 const isNode=key=>key.startsWith('node:');
 const taskRequest=task=>task.idempotencyKey||task.id;
 const valueOf=t=>'task:'+taskRequest(t);
-const videoFrame=(key,node)=>isNode(key)&&node?.kind==='video'&&!node.media;
-const usesMediaPreview=(key,node)=>videoFrame(key,node)||isNode(key)&&node?.kind==='image'&&!node.media&&!node.generatedFrom&&key!=='node:'+node.request;
+const legacyFrame=key=>/^task:[a-f0-9-]{36}$/.test(key);
+const usesMediaPreview=(key,node)=>(isNode(key)||legacyFrame(key))&&['video','image'].includes(node?.kind)&&!node.media;
+const storesVersions=kind=>['text','script','audio'].includes(kind);
 const assetKind=type=>type.startsWith('application/')?'file':type.split('/')[0];
 const validMedia=m=>m&&/^\/api\/(?:canvas\/[\da-f-]{36}\/[\da-f-]{36}|tasks\/[\da-f-]{36}\/(?:images\/\d+|references\/\d+|video))$/.test(m.url);
 const taskMedia=(t,index=0)=>t?.status==='succeeded'&&!t.deletedImages?.includes(index)?{url:'/api/tasks/'+t.id+(t.mode==='video'?'/video':'/images/'+index),type:t.mode==='video'?'video/mp4':t.savedImages?.find(file=>file.index===index)?.type||'image/png',name:t.prompt.slice(0,50)}:null;
@@ -47,8 +48,8 @@ export function mountGraph(h){
  let boardId,active=null,drawer=null,clipboard=null,wire=null,paths=null,frame=0,space=false,picking=null,editorEvents=null,editorPosition=null;
  const textUploads=new Set();
  const busy=new Set(),executing=new Set(),maskFiles=new Map(),legacyTasks=new Map(),variants=new Map();
- const videoRoots=new Map(),videoHistory=new Map();
- let videoDialog;
+ const resultRoots=new Map(),nodeHistory=new Map(),ownedRequests=new Map();
+ let historyDialog;
  const b=()=>h.current();
  const box=key=>b()?.layout[key];
  const hasDefaultMediaWidth=(key,node)=>!node.customWidth&&(canvasNodeWidth(node.w)===nodeWidth||node.w===mediaNodeWidth)&&usesMediaPreview(key,node);
@@ -91,7 +92,7 @@ export function mountGraph(h){
   const variant=variants.get(key);
   if(variant)return {...variant.data,...n};
   const t=legacyTasks.get(key);
-  if(t)return {...n,kind:t.mode==='video'?'video':'image',title:labels[t.mode==='video'?'video':'image'],prompt:t.prompt,settings:t.uiSettings||{},request:t.idempotencyKey,inputs:(t.references||[]).filter(r=>r.kind!=='mask').map(r=>'ref:'+t.id+':'+r.index)};
+  if(t)return {...n,kind:t.mode==='video'?'video':'image',title:labels[t.mode==='video'?'video':'image'],prompt:t.prompt,settings:t.uiSettings||{},request:taskRequest(t),inputs:(t.references||[]).filter(r=>r.kind!=='mask').map(r=>'ref:'+t.id+':'+r.index)};
   if(key?.startsWith('ref:')&&!n?.deleted){
    const [,id,index]=key.split(':');
    const ref=app.rows().find(job=>job.id===id)?.references?.find(ref=>String(ref.index)===index);
@@ -103,14 +104,14 @@ export function mountGraph(h){
  function media(key){
   if(b()?.nodes.get(key)?.asset?.pending||b()?.nodes.get(key)?.asset?.failed)return null;
   const n=record(key),result=variants.get(key),t=result?.task||(n?.request?task(n.request):legacyTasks.get(key));
-  if(videoHistory.has(key))return taskMedia(currentVideo(key,n)?.task)||n?.media;
-  const index=result?.index||0,item=taskMedia(t,index)||n?.media;
-  if(t?.status!=='succeeded'||t.mode==='video')return item;
-  return {...item,preview:app.imageResult(t,index)?.url};
+  const version=currentVersion(key,n),job=version?.task||t,index=version?.index??result?.index??0;
+  const item=taskMedia(job,index)||n?.media;
+  if(!item||job?.status!=='succeeded'||job.mode==='video')return item;
+  return {...item,preview:app.imageResult(job,index)?.url};
  }
  function inputMedia(key){
   const node=record(key),item=media(key);
-  if(node?.kind==='video')return item;
+  if(node?.kind==='video'||nodeHistory.has(key))return item;
   if(!['image','video'].includes(node?.kind)||item&&!usesMediaPreview(key,node))return item;
   const latest=Object.entries(b().layout)
    .filter(([,node])=>node.generatedFrom===key&&!node.hidden)
@@ -200,7 +201,7 @@ export function mountGraph(h){
  }
  function referenceImage(target,source){
   if(source===target)return ownReferenceImage(target);
-  if(!box(source)?.hidden)return inputMedia(source);
+  if(!box(source)?.hidden)return record(target)?.textReferences?.find(ref=>ref.key===source)?.media||inputMedia(source);
  }
  function mentionImages(target){
   const node=record(target);
@@ -225,7 +226,7 @@ export function mountGraph(h){
   const [provider,id]=app.splitModel(selection);
   const updates=applyModel({...app.defaults(),...ensure(key).settings},kind,provider,id);
   if(kind==='video'&&!app.videoInputOptions(id).includes(updates.videoInputMode))updates.videoInputMode='reference';
-  if(kind==='image'&&provider==='toapis')maskFiles.delete(key);
+  if(kind==='image'&&provider==='toapis'){maskFiles.delete(key);change(key,{generationMask:undefined},false);}
   setSettings(key,updates);
   close();
   active=key;
@@ -284,6 +285,7 @@ export function mountGraph(h){
   function removeInput(source){
    const before=snap([key]),node=ensure(key);
    node.inputs=node.inputs.filter(input=>input!==source);
+   if(node.textReferences)node.textReferences=node.textReferences.filter(ref=>ref.key!==source);
    if(node.mentions?.some(ref=>ref.key===source)){
     node.mentions=node.mentions.filter(ref=>ref.key!==source);
     draft.sync(node[promptField]||'',node.mentions);
@@ -297,13 +299,13 @@ export function mountGraph(h){
    if(ownImage)tiles.push(inputTile(node,ownImage));
    for(const src of node.inputs.filter(k=>!box(k)?.hidden)){
     const source=record(src);if(!source||text&&!['image','text'].includes(source.kind))continue;
-    tiles.push(inputTile(source,inputMedia(src),()=>removeInput(src)));
+    tiles.push(inputTile(source,text&&source.kind==='image'?referenceImage(key,src):inputMedia(src),()=>removeInput(src)));
    }
    const mentioned=new Set([key,...node.inputs]);
    for(const {key:src,name} of node.mentions||[]){
     if(mentioned.has(src)||box(src)?.hidden)continue;
     mentioned.add(src);
-    const item=inputMedia(src);if(!item)continue;
+    const item=referenceImage(key,src);if(!item)continue;
     tiles.push(inputTile({title:name},item,()=>removeInput(src)));
    }
    inputList.replaceChildren(...tiles,add,...(text?[uploadButton,upload]:[]));inputList.scrollLeft=scroll;
@@ -312,11 +314,19 @@ export function mountGraph(h){
   if(text){
    const field=el('label','graph-text-content-field','节点正文');
    const output=el('textarea','graph-text-content');
+   let beforeEdit;
    output.value=n.prompt;output.maxLength=TEXT_NODE_CONTENT_LIMIT;output.rows=3;output.disabled=busy.has(key);
+   output.onfocus=()=>{beforeEdit=structuredClone(box(key));};
    output.oninput=()=>{
     change(key,{prompt:output.value},false);
     const summary=b().nodes.get(key)?.querySelector('.graph-prompt');
     if(summary)summary.textContent=output.value;
+   };
+   output.onchange=()=>{
+    const node=box(key);
+    if(!beforeEdit||!node||node.deleted||beforeEdit.prompt===node.prompt)return;
+    saveLocalVersion(b(),key,beforeEdit,node,node);
+    updateHistoryButton(key,node,b().nodes.get(key)?.querySelector('header'));
    };
    field.append(output);panel.append(field);
   }
@@ -550,8 +560,9 @@ export function mountGraph(h){
   }
   const mask=el('input');mask.type='file';mask.accept='image/png';mask.hidden=true;
   const maskLabel=el('div','graph-mask-label');
-  function showMask(){const file=maskFiles.get(key);maskLabel.hidden=!file;maskLabel.textContent=file?'遮罩 · '+file.name:'';}
-  mask.onchange=()=>{if(mask.files[0])maskFiles.set(key,mask.files[0]);showMask();};showMask();
+  function maskName(){return maskFiles.get(key)?.name||record(box(key).generationMask)?.title;}
+  function showMask(){const name=maskName();maskLabel.hidden=!name;maskLabel.textContent=name?'遮罩 · '+name:'';}
+  mask.onchange=()=>{if(mask.files[0]){maskFiles.set(key,mask.files[0]);change(key,{generationMask:undefined},false);}showMask();};showMask();
   const more=button('',()=>openTools());more.innerHTML=app.icon('more');more.className='graph-editor-more';more.setAttribute('aria-label','更多生成选项');more.setAttribute('aria-haspopup','menu');more.setAttribute('aria-expanded','false');
   function openTools(shortcuts=false){
    if(popup?.trigger===more){dismiss();return;}
@@ -562,7 +573,7 @@ export function mountGraph(h){
       draft.replace(start,value.length,(start?'\n':'')+text);savePrompt();}});
     }
     if(!model)entries.push({label:'局部重绘 · 上传 PNG 遮罩',apply:()=>mask.click()});
-    if(maskFiles.has(key))entries.push({label:'移除遮罩',apply:()=>{maskFiles.delete(key);mask.value='';showMask();}});
+    if(maskName())entries.push({label:'移除遮罩',apply:()=>{maskFiles.delete(key);mask.value='';change(key,{generationMask:undefined},false);showMask();}});
    }
    if(entries.length)showMenu(more,shortcuts?'快捷工具':'更多生成选项',entries,{focus:!shortcuts});
   }
@@ -742,12 +753,28 @@ export function mountGraph(h){
   h.save(board,{[key]:board.layout[key]});if(board===b())h.draw();return key;
  }
  async function aux(key,kind=record(key).kind){
-  const n=ensure(key),board=b();const requireSame=()=>{if(b()!==board||!h.live(board))throw Error('请在原画布中继续编辑。');};
+  const n=ensure(key),board=b(),previous=structuredClone(n);
+  const requireSame=()=>{if(b()!==board||!h.live(board)||box(key)?.deleted)throw Error('请在原画布中继续编辑。');};
   const inputKeys=[...n.inputs,...(kind==='analysis'?[key]:[])];
   const inputs=inputKeys.map(k=>record(k)?.kind==='text'?{name:record(k).title,text:record(k).prompt,type:'text/plain'}:media(k)).filter(Boolean);
   await editAuxNode({kind,title:n.title,text:n.prompt,shots:n.shots||[],inputs,api:app.api,toast:app.toast,
-   update:async fields=>{requireSame();if(kind==='analysis'){create('text',{x:n.x+n.w+70,y:n.y},{title:'视频解析',prompt:fields.text||'',inputs:[key]});return;}change(key,{...(fields.text!=null?{prompt:fields.text}:{}),...(fields.shots?{shots:fields.shots}:{}),...(fields.name?{title:fields.name}:{})});},
-   save:async file=>{requireSame();const out=await derived(file,key);if(kind==='audio'){const result=board.layout[out];change(key,{media:result.media});}},
+   update:async fields=>{
+    requireSame();
+    if(kind==='analysis'){create('text',{x:n.x+n.w+70,y:n.y},{title:'视频解析',prompt:fields.text||'',inputs:[key]});return;}
+    const entry=box(key),result={...entry,prompt:fields.text??entry.prompt,shots:fields.shots||entry.shots,title:fields.name||entry.title};
+    if(kind==='script'&&versionContent(entry)!==versionContent(result)){
+     entry.title=result.title;saveLocalVersion(board,key,previous,entry,result);h.draw();
+    }else change(key,result);
+   },
+   save:async file=>{
+    requireSame();
+    const entry=box(key),point={x:entry.x,y:entry.y};
+    const {id,media}=await persistFile(board,file,point);requireSame();
+    const assetKey='asset:'+id;
+    board.layout[assetKey]={...point,w:280,hidden:true};h.save(board,{[assetKey]:board.layout[assetKey]});
+    saveLocalVersion(board,key,previous,entry,{...entry,media});h.draw();
+    await h.flush(board);
+   },
    storyboard:async(shots,mode)=>{requireSame();if(!shots.length)return;const g=create('group',{x:n.x+n.w+64,y:n.y-82},{title:n.title+' · 分镜'}),keys=[];
     const width=mediaNodeWidth,rowHeight=mediaNodeHeight(width)+48;
     shots.forEach((s,i)=>{const pos={x:n.x+n.w+64,y:n.y+i*rowHeight};const img=create('image',pos,{group:g,title:'镜头 '+(i+1),prompt:s.text,inputs:[key,...n.inputs.filter(k=>record(k)?.kind==='image')]});keys.push(img);if(mode==='video'){keys.push(create('video',{x:pos.x+width+80,y:pos.y},{title:'镜头 '+(i+1)+' · 视频',group:g,prompt:s.motion||s.text,settings:{...app.defaults(),videoSeconds:s.seconds||4},inputs:[img]}));}});
@@ -765,11 +792,12 @@ export function mountGraph(h){
   }
   return point;
  }
- function setInlineRequest(board,key,request,previous,history,videoVersion){
+ function setInlineRequest(board,key,request,previous,history,versionId){
   const node=board.layout[key];
   if(!node||node.deleted||node.request!==previous)return;
   node.request=request;
-  if(node.kind==='video')node.videoVersion=videoVersion;
+  node.versionId=versionId;
+  delete node.videoVersion;
   const patch={[key]:node};
   for(const [taskKey,position] of Object.entries(history)){
    if(!board.layout[taskKey]?.deleted)patch[taskKey]=board.layout[taskKey]=position;
@@ -810,15 +838,17 @@ export function mountGraph(h){
    return app.savedReferenceFile(m.url,m.name||'reference',m.type);
   }));
   if(!h.live(board)||b()!==board||box(key)?.hidden)throw Error('请在原画布中选择生成节点。');
-  const mask=maskFiles.get(key);
+  const savedMask=n.generationMask&&record(n.generationMask)?.media;
+  const mask=maskFiles.get(key)||(savedMask&&await app.savedReferenceFile(savedMask.url,savedMask.name,savedMask.type));
+  if(n.generationMask&&!mask)throw Error('历史版本的遮罩暂不可用，请重新上传或移除。');
   if(mask&&!files.length)throw Error('局部编辑需要先连接一张参考图。');
   const id=crypto.randomUUID(),inline=usesMediaPreview(key,n);
   const resultKey=inline?key:'node:'+id;
   const historyKey='task:'+n.request;
   // The previous task stays in history without being drawn as a canvas node.
-  const previousPosition=inline&&n.request&&(box(historyKey)||{x:n.x,y:n.y,w:n.w});
+  const previousPosition=inline&&n.request&&historyKey!==key&&(box(historyKey)||{x:n.x,y:n.y,w:n.w});
   const previousHistory=previousPosition?{[historyKey]:previousPosition}:{};
-  const hiddenHistory=previousPosition?{[historyKey]:{...previousPosition,hidden:true,...(n.kind==='video'?{videoOwner:key}:{})}}:{};
+  const hiddenHistory=previousPosition?{[historyKey]:{...previousPosition,hidden:true,historyOwner:key}}:{};
   if(inline)setInlineRequest(board,key,id,n.request,hiddenHistory);
   else{
    const inputs=refs.flatMap(src=>{
@@ -839,7 +869,7 @@ export function mountGraph(h){
   }finally{
    if(h.live(board)){
     if(!task(id)){
-     if(inline)setInlineRequest(board,key,n.request,id,previousHistory,n.videoVersion);
+     if(inline)setInlineRequest(board,key,n.request,id,previousHistory,n.versionId||n.videoVersion);
      else if(!board.layout[resultKey].deleted){board.layout[resultKey].hidden=true;h.save(board,{[resultKey]:board.layout[resultKey]});}
     }else if(!inline&&board===b()){
      const keys=[resultKey,...[...variants.keys()].filter(key=>variants.get(key).task.idempotencyKey===id)];
@@ -851,6 +881,7 @@ export function mountGraph(h){
   }
  }
  async function runTextNode(board,key,node){
+  const previous=structuredClone(node);
   const prompt=[...node.inputs.filter(source=>!box(source)?.hidden).map(sourceText),node.generationPrompt].filter(Boolean).join('\n\n').trim();
   if(!prompt)throw Error('请填写提示词或连接文本节点。');
   if(textUploads.has(key))throw Error('请等待参考图上传完成。');
@@ -858,7 +889,7 @@ export function mountGraph(h){
   const sources=textImageSources(key,node);
   if(sources.length>TEXT_IMAGE_LIMIT)throw Error(`最多可添加 ${TEXT_IMAGE_LIMIT} 张参考图。`);
   const images=sources.map(source=>{
-   const item=inputMedia(source);
+   const item=referenceImage(key,source);
    if(!item?.type.startsWith('image/'))throw Error('参考图「'+record(source).title+'」暂不可用，请先生成或移除。');
    return normalizeMedia(item);
   });
@@ -883,8 +914,11 @@ export function mountGraph(h){
    const {text}=await app.submitGraphText({model,prompt,files,temperature,maxTokens});
    if(!h.live(board)||!board.layout[key]||board.layout[key].deleted)return;
    const entry=board.layout[key];
-   entry.prompt=text;
-   h.save(board,{[key]:entry});
+   const textReferences=sources.map((source,index)=>{
+    const {url,type,name}=images[index];return {key:source,media:{url,type,name}};
+   });
+   const snapshot={...previous,generationPrompt:prompt.slice(0,10000),inputs:sources,textReferences,settings:{...app.defaults(),...previous.settings}};
+   saveLocalVersion(board,key,previous,entry,{...snapshot,prompt:text});
    if(b()===board)h.draw();
    await h.flush(board);
   }finally{busy.delete(key);updateEditor();}
@@ -902,7 +936,7 @@ export function mountGraph(h){
  }
  async function runGroup(key){
   const board=b();if(executing.has(board))throw Error('此画布已有工作流在执行。');
-  const members=Object.keys(board.layout).filter(k=>!box(k).hidden&&box(k).group===key);
+  const members=Object.keys(board.layout).filter(k=>!box(k).hidden&&!resultRoots.has(k)&&box(k).group===key);
   const steps=members.filter(k=>['image','video'].includes(record(k)?.kind)&&(!record(k).media||record(k).prompt||record(k).inputs.some(sourceText)));
   if(!steps.length)throw Error('分组中没有可生成的节点。');
   const order=[],seen=new Set(),trail=new Set(),produced=new Map();
@@ -925,95 +959,190 @@ export function mountGraph(h){
   const board=b(),items=keys.map(media).filter(Boolean);if(!items.length)throw Error('请先选中有内容的素材。');
   const origin=keys[0];return openMediaTools({items,initial,toast:app.toast,save:file=>{if(b()!==board)throw Error('请返回原画布。');return derived(file,origin);},generate:async(prompt,file)=>{if(b()!==board)throw Error('请返回原画布。');const n=box(origin);const source=file?await derived(file,origin):origin;const k=create('image',{x:n.x+n.w+60,y:n.y+220},{inputs:[source],prompt});inspect(k);}});
  }
- function collectVideoHistory(){
-  videoRoots.clear();videoHistory.clear();
-  const owners=new Map();
+ function historyFor(key){
+  if(!nodeHistory.has(key))nodeHistory.set(key,{jobs:[],versions:[]});
+  return nodeHistory.get(key);
+ }
+ function taskVersions(entry){
+  const job=entry.task;
+  if(job.status!=='succeeded')return [];
+  const video=job.mode==='video',count=video?1:job.resultCount||job.n||1;
+  return Array.from({length:count},(_,index)=>({...entry,id:video?taskRequest(job):taskRequest(job)+':'+index,index}))
+   .filter(({index})=>!isNanoBananaVector(job,index)&&taskMedia(job,index));
+ }
+ function collectHistory(){
+  resultRoots.clear();nodeHistory.clear();ownedRequests.clear();
   for(const [key,node] of Object.entries(b().layout)){
-   if(!videoFrame(key,node)||node.hidden||node.deleted)continue;
+   if(node.deleted||node.hidden)continue;
+   if(!usesMediaPreview(key,node))continue;
    let root=key;
-   const seen=new Set([root]);
+   const seen=new Set([key]);
    for(let parent=node.generatedFrom;parent;parent=box(parent).generatedFrom){
     const origin=box(parent);
-    if(!videoFrame(parent,origin)||origin.hidden||origin.deleted||seen.has(parent))break;
+    if(!usesMediaPreview(parent,origin)||origin.kind!==node.kind||origin.hidden||origin.deleted||seen.has(parent))break;
     root=parent;seen.add(root);
    }
-   if(root!==key)videoRoots.set(key,root);
-   if(node.request)owners.set(node.request,{root,source:root===key?null:node});
+   if(root!==key)resultRoots.set(key,root);
+   if(node.request)ownedRequests.set(node.request,{root,source:root===key?null:node});
   }
   for(const [key,position] of Object.entries(b().layout)){
-   const owner=position.videoOwner;
-   if(!owner||position.deleted||!videoFrame(owner,box(owner))||box(owner).deleted)continue;
-   const id=key.slice('task:'.length);
-   if(!owners.has(id))owners.set(id,{root:videoRoots.get(owner)||owner,source:null});
+   const owner=position.historyOwner||position.videoOwner,node=owner&&box(owner);
+   if(!node||node.deleted||node.hidden||position.deleted)continue;
+   if(key.startsWith('version:')&&storesVersions(position.kind)&&position.kind===node.kind){
+    historyFor(owner).versions.push({id:key.slice('version:'.length),snapshot:position});
+   }else if(key.startsWith('task:')&&usesMediaPreview(owner,node)){
+    const id=key.slice('task:'.length);
+    if(!ownedRequests.has(id))ownedRequests.set(id,{root:resultRoots.get(owner)||owner,source:null});
+   }
   }
   for(const job of app.rows()){
-   const owner=owners.get(taskRequest(job));
-   if(!owner||job.mode!=='video')continue;
-   if(!videoHistory.has(owner.root))videoHistory.set(owner.root,[]);
-   videoHistory.get(owner.root).push({task:job,source:owner.source});
+   const legacy=valueOf(job),position=box(legacy);
+   const owner=ownedRequests.get(taskRequest(job))||(!position?.hidden&&!position?.deleted&&usesMediaPreview(legacy,position)?{root:legacy,source:null}:null);
+   if(!owner||(job.mode==='video'?'video':'image')!==box(owner.root)?.kind)continue;
+   historyFor(owner.root).jobs.push({task:job,source:owner.source});
   }
-  for(const [key,entries] of videoHistory){
+  for(const [key,{jobs,versions}] of nodeHistory){
    const request=box(key).request;
-   entries.sort((a,b)=>a.task.createdAt-b.task.createdAt||
+   jobs.sort((a,b)=>a.task.createdAt-b.task.createdAt||
     Number(taskRequest(a.task)===request)-Number(taskRequest(b.task)===request)||
     (a.task.updatedAt||0)-(b.task.updatedAt||0)||a.task.id.localeCompare(b.task.id));
+   versions.push(...jobs.flatMap(taskVersions));
+  }
+  for(const [key,node] of Object.entries(b().layout)){
+   if(storesVersions(node.kind)&&!node.deleted&&!node.hidden&&!versionsOf(key).length&&hasLocalContent(node)){
+    historyFor(key).versions.push({id:null,snapshot:node});
+   }
   }
  }
- function videoVersions(key){return (videoHistory.get(key)||[]).filter(version=>taskMedia(version.task));}
- function currentVideo(key,node,versions=videoVersions(key)){
-  return versions.find(version=>taskRequest(version.task)===node.videoVersion)||versions.at(-1);
+ const versionsOf=key=>nodeHistory.get(key)?.versions||[];
+ function currentVersion(key,node,versions=versionsOf(key)){
+  const selected=node?.versionId||node?.videoVersion;
+  const latest=versions.at(-1);
+  if(!latest?.task||latest.task.mode==='video')return versions.find(version=>version.id===selected)||latest;
+  // Keep the first available image from a new batch on the node.
+  return versions.find(version=>version.id===selected)||versions.find(version=>version.task===latest.task);
  }
- function useVideoVersion(key,{task:job,source}){
+ function localSnapshot(node,owner){
+  const {kind,title,prompt,inputs,mentions,generationPrompt,textReferences,settings,shots,media}=node;
+  return {x:node.x,y:node.y,w:node.w,hidden:true,historyOwner:owner,kind,title,prompt,inputs,mentions,generationPrompt,textReferences,settings,shots,media};
+ }
+ function versionContent(node){
+  return JSON.stringify([node.prompt,node.shots,node.media]);
+ }
+ function hasLocalContent(node){
+  return node.kind==='audio'?Boolean(node.media):Boolean(node.prompt||node.shots?.length);
+ }
+ function saveLocalVersion(board,key,before,entry,result){
+  const patch={[key]:entry},previous=Object.values(board.layout).filter(node=>node.historyOwner===key&&node.kind===entry.kind&&!node.deleted);
+  function remember(node){
+   const version=crypto.randomUUID(),versionKey='version:'+version;
+   const snapshot=localSnapshot(node,key);
+   patch[versionKey]=board.layout[versionKey]=snapshot;
+   if(board===b()){
+    const history=historyFor(key);
+    history.versions=history.versions.filter(item=>item.id!==null);
+    history.versions.push({id:version,snapshot});
+   }
+   return version;
+  }
+  if(hasLocalContent(before)&&!previous.some(node=>versionContent(node)===versionContent(before)))remember(before);
+  entry.prompt=result.prompt;
+  if(result.shots)entry.shots=result.shots;
+  if(result.media)entry.media=result.media;
+  entry.versionId=remember(result);
+  h.save(board,patch);
+ }
+ function useVersion(key,version){
+  if(version.id===null){inspect(key,false);return;}
   const node=ensure(key),before=snap([key]);
-  const saved=(job.references||[]).filter(ref=>ref.kind!=='mask');
-  const inputs=saved.length?saved.map(ref=>`ref:${job.id}:${ref.index}`).filter(ref=>record(ref)):
-   (source?.inputs||[]).filter(ref=>!box(ref)?.hidden&&inputMedia(ref));
-  const prompt=job.prompt;
-  const mentions=inputs.flatMap(ref=>{
-   const item=referenceImage(key,ref);
-   if(!item?.type.startsWith('image/'))return [];
-   const name=imageFilename(item);
-   return prompt.includes(name)?[{key:ref,name}]:[];
-  });
-  const settings={...app.defaults(),...source?.settings,...job.uiSettings,
-   videoProvider:job.provider,videoModel:job.model,
-   videoRatio:job.uiSettings?.videoRatio??source?.settings?.videoRatio??job.size};
-  Object.assign(node,{prompt,mentions,inputs,settings,videoVersion:taskRequest(job)});
+  if(version.snapshot){
+   const {prompt,generationPrompt,inputs,mentions,textReferences,settings,shots,media}=version.snapshot;
+   Object.assign(node,{prompt,generationPrompt,inputs,mentions,textReferences,settings,shots,media,versionId:version.id});
+  }else{
+   const {task:job,source}=version;
+   const saved=(job.references||[]).filter(ref=>ref.kind!=='mask');
+   const inputs=saved.length?saved.map(ref=>'ref:'+job.id+':'+ref.index).filter(ref=>record(ref)):
+    (source?.inputs||[]).filter(ref=>!box(ref)?.hidden&&inputMedia(ref));
+   const prompt=job.prompt;
+   const mentions=inputs.flatMap(ref=>{
+    const item=referenceImage(key,ref);
+    if(!item?.type.startsWith('image/'))return [];
+    const name=imageFilename(item);
+    return prompt.includes(name)?[{key:ref,name}]:[];
+   });
+   const settings={...app.defaults(),...source?.settings,...job.uiSettings};
+   if(node.kind==='video'){
+    Object.assign(settings,{videoProvider:job.provider,videoModel:job.model,
+     videoRatio:job.uiSettings?.videoRatio??source?.settings?.videoRatio??job.size});
+   }else{
+    const [width,height]=job.size.split('x').map(Number);
+    if(!job.uiSettings&&width&&height)Object.assign(settings,{ratio:'custom',customRatioWidth:width,customRatioHeight:height,resolution:Math.max(width,height)});
+    Object.assign(settings,{imageProvider:job.provider,model:job.model,mode:job.mode});
+   }
+   const mask=(job.references||[]).find(ref=>ref.kind==='mask');
+   maskFiles.delete(key);
+   Object.assign(node,{prompt,mentions,inputs,settings,versionId:version.id,generationMask:mask?'ref:'+job.id+':'+mask.index:undefined});
+   delete node.videoVersion;
+  }
   close();commit(before);h.select(key,false);inspect(key,false);
  }
- function openVideoHistory(key){
-  const versions=videoVersions(key),node=record(key);
-  if(!node||!versions.length||videoDialog?.open)return;
-  const current=currentVideo(key,node,versions);
-  const dialog=el('dialog','graph-video-history');videoDialog=dialog;
-  const title=el('h2','',`视频历史 · ${versions.length} 个版本`);title.id='graph-video-history-title';
+ function openHistory(key){
+  const versions=versionsOf(key),node=record(key);
+  if(!node||!versions.length||historyDialog?.open)return;
+  const type=labels[node.kind],current=currentVersion(key,node,versions);
+  const dialog=el('dialog','graph-history');historyDialog=dialog;
+  const title=el('h2','',type+'历史 · '+versions.length+' 个版本');title.id='graph-history-title';
   dialog.setAttribute('aria-labelledby',title.id);
-  const dismiss=button('×',()=>dialog.close());dismiss.setAttribute('aria-label','关闭视频历史');
+  const dismiss=button('×',()=>dialog.close());dismiss.setAttribute('aria-label','关闭'+type+'历史');
   const header=el('header');header.append(title,dismiss);dialog.append(header);
   const board=b(),choose=version=>{
-   if(b()!==board||box(key)?.deleted||busy.has(key)||!videoVersions(key).some(entry=>entry.task.id===version.task.id))return;
-   dialog.close();useVideoVersion(key,version);
+   if(b()!==board||box(key)?.deleted||busy.has(key)||!versionsOf(key).some(entry=>entry.id===version.id))return;
+   dialog.close();useVersion(key,version);
   };
   function tile(version,main){
-   const video=el('video');video.src=taskMedia(version.task).url+'#t=0.001';
-   video.muted=true;video.playsInline=true;video.preload='metadata';
    const number=versions.indexOf(version)+1;
-   const label=main?`当前视频 · 版本 ${number}`:`版本 ${number}`;
-   const item=button('',()=>choose(version));item.className='graph-video-version';item.disabled=busy.has(key);
-   item.setAttribute('aria-label',`使用版本 ${number}`);item.append(video,el('span','',label));
-   video.onerror=()=>{item.disabled=true;item.querySelector('span').textContent=label+' · 视频暂不可用';};
-   return item;
+   const label=main?'当前'+type+' · 版本 '+number:'版本 '+number;
+   const item=button('',()=>choose(version));item.className='graph-history-version';item.disabled=busy.has(key);
+   item.setAttribute('aria-label','使用版本 '+number);
+   const m=version.task?taskMedia(version.task,version.index):version.snapshot?.media;
+   if(m&&validMedia(m)){
+    const isImage=m.type.startsWith('image/'),tag=el(isImage?'img':m.type.split('/')[0]);
+    tag.src=m.url+(m.type.startsWith('video/')?'#t=0.001':'');
+    if(isImage){tag.alt='';tag.loading='lazy';}
+    else{tag.muted=true;tag.playsInline=true;tag.preload='metadata';}
+    tag.onerror=()=>{item.querySelector('.graph-history-label').textContent=label+' · 预览暂不可用';};
+    item.append(tag);
+   }else{
+    const snapshot=version.snapshot;
+    const text=snapshot?.shots?.length?snapshot.shots.map((shot,index)=>(index+1)+'. '+shot.text).join('\n'):snapshot?.prompt||'';
+    item.classList.add('graph-history-version-text');item.append(el('p','',text));
+   }
+   item.append(el('span','graph-history-label',label));return item;
   }
-  const body=el('div','graph-video-history-body');
-  const featured=tile(current,true);featured.classList.add('graph-video-version-current');body.append(featured);
+  const body=el('div','graph-history-body');
+  const featured=tile(current,true);featured.classList.add('graph-history-version-current');body.append(featured);
   const other=versions.filter(version=>version!==current).reverse();
   if(other.length){
-   const list=el('div','graph-video-history-grid');list.append(...other.map(version=>tile(version,false)));
+   const list=el('div','graph-history-grid');list.append(...other.map(version=>tile(version,false)));
    body.append(el('h3','','其他版本'),list);
   }
   dialog.append(body);document.body.append(dialog);
-  dialog.addEventListener('close',()=>{dialog.remove();if(videoDialog===dialog)videoDialog=null;},{once:true});
+  dialog.addEventListener('close',()=>{dialog.remove();if(historyDialog===dialog)historyDialog=null;},{once:true});
   dialog.showModal();dismiss.focus();
+ }
+ function updateHistoryButton(key,node,container){
+  const versions=versionsOf(key);
+  if(!container||!versions.length)return;
+  const number=versions.indexOf(currentVersion(key,node,versions))+1;
+  let history=container.querySelector('.graph-history-toggle');
+  if(!history){
+   history=button('',()=>openHistory(key));history.className='graph-history-toggle';
+   history.setAttribute('aria-haspopup','dialog');
+   container.insertBefore(history,container.querySelector('.graph-more'));
+  }
+  history.textContent=number===versions.length?String(number):`${number} / ${versions.length}`;
+  history.title=`当前版本 ${number}，共 ${versions.length} 个版本`;
+  history.setAttribute('aria-label',`查看${labels[node.kind]}历史，${versions.length} 个版本`);
  }
  function renderNode(key,n,t,variantIndex=0){
   const frame=h.node(key,n.title,n);frame.dataset.graphKind=n.kind;const body=el('div','graph-body');frame.append(body);
@@ -1026,19 +1155,19 @@ export function mountGraph(h){
    frame.querySelector('header').prepend(glyph);
    body.append(preview);
   }
-  const versions=videoVersions(key),current=currentVideo(key,n,versions);
-  const m=versions.length?taskMedia(current.task):taskMedia(t,variantIndex)||n.media;
+  const versions=versionsOf(key),current=currentVersion(key,n,versions),job=current?.task||t,index=current?.index??variantIndex;
+  const m=taskMedia(job,index)||n.media;
   if(m&&validMedia(m)){
    const type=m.type.split('/')[0],v=el(type==='image'?'img':type);
    v.draggable=false;
    if(type==='image'){
     v.alt=n.title;v.loading='lazy';
-    const result=t?.status==='succeeded'?app.imageResult(t,variantIndex):null;
-    if(!t||result?.url){
+    const result=job?.status==='succeeded'?app.imageResult(job,index):null;
+    if(!job||result?.url){
      v.src=result?.url||m.url;v.ondblclick=()=>app.previewImage(v.src,n.title);preview.append(v);
     }else{
      const notice=el('p','graph-state',result?.error||'正在读取图片…');preview.append(notice);
-     if(result?.error)preview.append(button('重新加载',()=>app.imageResult(t,variantIndex,true)));
+     if(result?.error)preview.append(button('重新加载',()=>app.imageResult(job,index,true)));
     }
    }else{
     v.src=m.url;v.controls=true;v.preload='metadata';v.playsInline=true;preview.append(v);
@@ -1050,13 +1179,8 @@ export function mountGraph(h){
    const state=!t?'等待生成':['submitting','queued','running'].includes(t.status)?'正在生成':'暂无';
    preview.append(glyph,el('p','graph-media-label',state+labels[n.kind]));
   }
-  if(versions.length){
-   const number=versions.indexOf(current)+1;
-   const history=button(number===versions.length?String(number):`${number} / ${versions.length}`,()=>openVideoHistory(key));
-   history.className='graph-video-history-toggle';history.title=`当前版本 ${number}，共 ${versions.length} 个版本`;
-   history.setAttribute('aria-label',`查看视频历史，${versions.length} 个版本`);
-   history.setAttribute('aria-haspopup','dialog');preview.append(history);
-  }
+  updateHistoryButton(key,n,inline?preview:frame.querySelector('header'));
+  if(current?.task&&t?.status==='succeeded')t=current.task;
   if(t&&!variantIndex&&(t.status!=='succeeded'||t.mode!=='video')){
    const article=el('article','graph-task');article.id='turn-'+t.id;
    if(inline){
@@ -1073,19 +1197,26 @@ export function mountGraph(h){
  function renderTask(t,pos){
   const key=valueOf(t);legacyTasks.set(key,t);
   b().layout[key] ||= pos;
-  if(!b().layout[key].deleted&&!t.deletedImages?.includes(0))renderNode(key,record(key),t);
+  const node=box(key);
+  if(node.deleted)return;
+  if(!node.hidden&&!nodeHistory.has(key)){
+   const versions=taskVersions({task:t,source:null});
+   if(versions.length)historyFor(key).versions.push(...versions);
+  }
+  if(versionsOf(key).length||!t.deletedImages?.includes(0))renderNode(key,record(key),nodeHistory.get(key)?.jobs.at(-1)?.task||t);
  }
  function ownerKey(t){return Object.keys(b()?.layout||{}).find(k=>k!==valueOf(t)&&!variants.has(k)&&box(k)?.request===taskRequest(t));}
  function renderNodes(){
   variants.clear();
   for(const [key,n] of Object.entries(b().layout)){
-   if(!isNode(key)||!n.kind||n.deleted||videoRoots.has(key))continue;
-   const t=videoHistory.get(key)?.at(-1)?.task||task(n.request);
-   if(!n.generatedFrom||t)renderNode(key,n,t);
+   if(!isNode(key)||!n.kind||n.deleted||resultRoots.has(key))continue;
+   const t=nodeHistory.get(key)?.jobs.at(-1)?.task||task(n.request);
+   if(!n.generatedFrom||t||versionsOf(key).length)renderNode(key,n,t);
   }
   for(const t of app.rows()){
    if(t.status!=='succeeded'||t.mode==='video')continue;
-   const owner=ownerKey(t)||valueOf(t),base=record(owner);
+   const grouped=ownedRequests.get(taskRequest(t))?.root||(nodeHistory.has(valueOf(t))?valueOf(t):null);
+   const owner=grouped||ownerKey(t)||valueOf(t),base=record(owner);
    if(!base)continue;
    for(let index=1;index<(t.resultCount||t.n||1);index++){
     if(isNanoBananaVector(t,index))continue;
@@ -1094,12 +1225,16 @@ export function mountGraph(h){
     const {kind,prompt,settings,inputs,mentions}=base;
     const data={kind,prompt,settings,inputs,mentions,title:'图片作品 '+(index+1),media:taskMedia(t,index)};
     variants.set(key,{data,task:t,index});
+    if(grouped){resultRoots.set(key,grouped);continue;}
     b().layout[key] ||= {...nextTo(owner,nodeWidth),w:nodeWidth};
     renderNode(key,record(key),t,index);
    }
   }
  }
- function owns(t){return Boolean(ownerKey(t)||box(valueOf(t))?.videoOwner);}
+ function owns(t){
+  const owner=ownedRequests.get(taskRequest(t));
+  return owner?owner.root!==valueOf(t):Boolean(ownerKey(t)||box(valueOf(t))?.videoOwner||box(valueOf(t))?.historyOwner);
+ }
  function finishDraw(){
   nodeResize.disconnect();
   for(const [k,n] of b().nodes){
@@ -1137,7 +1272,7 @@ export function mountGraph(h){
   for(const [k,n] of b().nodes){
    if(n.hidden)continue;
    const end=anchor(k,false),info=record(k);
-   const sources=new Set([...(info?.inputs||[]),info?.generatedFrom].map(src=>videoRoots.get(src)||src));
+   const sources=new Set([...dependencies(k),info?.generatedFrom].map(src=>resultRoots.get(src)||src));
    for(const src of sources){const start=src&&src!==k&&anchor(src,true);if(start)line(start,end,b().selected.has(k)||b().selected.has(src));}
   }
   if(wire?.dragged){const start=anchor(wire.key,true);if(start)line(start,wire.p,true);}
@@ -1153,7 +1288,7 @@ export function mountGraph(h){
  function copy(keys,withExternal=false,asTemplate=false){
   const list=selectionGroup(keys),data=[];
   for(const key of list){const n=record(key);if(!n)continue;const d={...structuredClone(n),inputs:n.inputs.filter(k=>withExternal||list.includes(k)),mentions:(n.mentions||[]).filter(item=>withExternal||list.includes(item.key)),media:(asTemplate&&n.request?n.media:media(key))||undefined};
-   delete d.request;delete d.videoVersion;delete d.generatedFrom;delete d.hidden;data.push({key,data:d});
+   delete d.request;delete d.videoVersion;delete d.versionId;delete d.generationMask;delete d.textReferences;delete d.generatedFrom;delete d.hidden;data.push({key,data:d});
   }
   return data;
  }
@@ -1179,7 +1314,7 @@ export function mountGraph(h){
    if(n.kind!=='file')entry('编辑'+labels[n.kind],()=>inspect(key));
    const m=media(key);
    if(validMedia(m))entry('下载',()=>downloadMedia(m));
-   const job=task(n.request)||legacyTasks.get(key);
+   const job=currentVersion(key,n)?.task||task(n.request)||legacyTasks.get(key);
    if(job?.status==='succeeded'&&job.resultCount>=2&&isNanoBananaVector(job,1)&&!job.deletedImages?.includes(1))entry('下载分层 SVG',()=>app.downloadResultImage(job.id,1));
    if(m?.type.startsWith('image/'))entry('图像编辑与宫格切分',()=>tools([key],'edit'));
    if(m?.type.startsWith('video/')){entry('截帧与片段裁取',()=>tools([key],'trim'));entry('视频解析',()=>aux(key,'analysis'));}
@@ -1349,19 +1484,19 @@ export function mountGraph(h){
   if(index==null)return app.download(item.url+'?download',`image-meow-${id}.mp4`);
   return app.downloadResultImage(id,Number(index));
  }
- function onDraw(){if(boardId!==b()?.thread.id){videoDialog?.close();offBoard();}finishDraw();}
+ function onDraw(){if(boardId!==b()?.thread.id){historyDialog?.close();offBoard();}finishDraw();}
  function refreshReferences(step){
-  const videoKey=Object.keys(step.before).find(key=>step.before[key].videoVersion!==step.after[key].videoVersion);
-  if(videoKey){const reopen=active===videoKey;h.draw();if(reopen){close();inspect(videoKey,false);}return;}
+  const changedVersion=Object.keys(step.before).find(key=>step.before[key].versionId!==step.after[key].versionId||step.before[key].videoVersion!==step.after[key].videoVersion);
+  if(changedVersion){const reopen=active===changedVersion;h.draw();if(reopen){close();inspect(changedVersion,false);}return;}
   if(!drawer||!step.before[active])return;
   const restorePrompt=JSON.stringify(step.before[active].mentions)!==JSON.stringify(step.after[active].mentions);
   drawer.dispatchEvent(new CustomEvent('referenceschange',{detail:{restorePrompt}}));
  }
- return {renderNodes,renderTask,renderAsset:key=>{const n=box(key),t=task(n?.request);if(!t)return false;renderNode(key,n,t);return true;},startDraw:()=>{legacyTasks.clear();collectVideoHistory();},finishDraw:onDraw,overlay,owns,close,selectionGroup,displayWidth,pan:()=>space,inspect,activate,runGroup,
+ return {renderNodes,renderTask,renderAsset:key=>{const n=box(key),t=task(n?.request);if(!t&&!versionsOf(key).length)return false;renderNode(key,n,t);return true;},startDraw:()=>{legacyTasks.clear();collectHistory();},finishDraw:onDraw,overlay,owns,close,selectionGroup,displayWidth,pan:()=>space,inspect,activate,runGroup,
   refreshReferences,
   openAdd:()=>action('add'),newImage:act(()=>{const k=create('image');inspect(k,false);}),more:context,
   selectedAsset:(key,append)=>{if(append){close();return;}inspect(key);},
-  reset:()=>{videoDialog?.close();close();clipboard=null;wire=null;nav.close();nodeResize.disconnect();maskFiles.clear();variants.clear();legacyTasks.clear();videoRoots.clear();videoHistory.clear();},
+  reset:()=>{historyDialog?.close();close();clipboard=null;wire=null;nav.close();nodeResize.disconnect();maskFiles.clear();variants.clear();legacyTasks.clear();resultRoots.clear();nodeHistory.clear();ownedRequests.clear();},
   result:makeFromResult,
   frame:async key=>tools([key],'frame'),openAddAt:addMenu};
 }

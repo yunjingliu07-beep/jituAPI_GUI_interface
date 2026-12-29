@@ -132,7 +132,7 @@ async function visibleTask(env,user,id,workspace=null){
  return task;
 }
 const canvasKey=(owner,board,id)=>`canvas/${owner}/${board}/${id}`;
-const graphKey=/^(?:asset|task|ref|node):[a-zA-Z0-9:-]{1,100}$/;
+const graphKey=/^(?:asset|task|ref|node|version):[a-zA-Z0-9:-]{1,100}$/;
 const mediaPath=/^\/api\/(?:canvas\/[a-f0-9-]{36}\/[a-f0-9-]{36}|tasks\/[a-f0-9-]{36}\/(?:images\/\d+|references\/\d+|video))$/;
 function graphNodeData(value){
  const kinds=['image','text','video','audio','file','script','group'];
@@ -144,6 +144,14 @@ function graphNodeData(value){
  if(value.kind==='text'&&value.generationPrompt!=null){
   assert(typeof value.generationPrompt==='string'&&value.generationPrompt.length<=10000,'生成提示词过长。');
   data.generationPrompt=value.generationPrompt;
+ }
+ if(value.kind==='text'&&value.textReferences!=null){
+  assert(Array.isArray(value.textReferences)&&value.textReferences.length<=TEXT_IMAGE_LIMIT,'文本历史参考图数量无效');
+  data.textReferences=value.textReferences.map(ref=>{
+   const media=ref?.media;
+   assert(graphKey.test(ref?.key)&&mediaPath.test(media?.url)&&TYPES.has(media?.type),'文本历史参考图无效');
+   return {key:ref.key,media:{url:media.url,type:media.type,name:String(media.name||'参考图').slice(0,180)}};
+  });
  }
  if(value.kind==='image'&&value.textContent!=null){
   assert(typeof value.textContent==='string'&&value.textContent.length<=TEXT_NODE_CONTENT_LIMIT,'节点文字过长。');
@@ -167,6 +175,12 @@ function graphNodeData(value){
  if(value.request){assert(/^[a-f0-9-]{36}$/.test(value.request),'任务编号无效');data.request=value.request;}
  if(value.kind==='video'&&value.videoVersion){
   assert(/^[a-f0-9-]{36}$/.test(value.videoVersion),'视频版本编号无效');data.videoVersion=value.videoVersion;
+ }
+ if(value.versionId!=null){
+  assert(/^[a-f0-9-]{36}(?::(?:[0-9]|[12][0-9]))?$/.test(value.versionId),'节点版本编号无效');data.versionId=value.versionId;
+ }
+ if(value.kind==='image'&&value.generationMask!=null){
+  assert(/^ref:[a-f0-9-]{36}:\d{1,2}$/.test(value.generationMask),'历史遮罩编号无效');data.generationMask=value.generationMask;
  }
  if(value.media){
   assert(mediaPath.test(value.media.url)&&(['image','video','audio'].includes(String(value.media.type).split('/')[0])||jituReferenceFormat({type:value.media.type})?.kind==='file'),'素材地址无效');
@@ -236,6 +250,9 @@ async function deleteCanvasNodes(req,env,user,id,layout,check){
  const uploadIds=new Set(uploads.results.map(row=>row.id));
  const ownMediaPrefix='/api/canvas/'+id+'/';
  const deletedAssetLinks=new Set();
+ for(const [key,entry] of Object.entries(layout)){
+  if(key.startsWith('version:')&&nodes.has(entry.historyOwner))nodes.add(key);
+ }
  function taskChange(row){
   if(!affected.has(row.id))affected.set(row.id,{task:row,images:new Set(),refs:new Set()});
   return affected.get(row.id);
@@ -262,7 +279,7 @@ async function deleteCanvasNodes(req,env,user,id,layout,check){
  // Pasted nodes can own a hidden upload. Its bytes are shared only by other live aliases.
  for(const assetId of deletedAssetLinks){
   if(!uploadIds.has(assetId)||!layout['asset:'+assetId]?.hidden)continue;
-  if(!Object.entries(layout).some(([key,node])=>!nodes.has(key)&&!node.hidden&&node.media?.url===ownMediaPrefix+assetId)){
+  if(!Object.entries(layout).some(([key,node])=>!nodes.has(key)&&(!node.hidden||key.startsWith('version:')&&node.historyOwner)&&node.media?.url===ownMediaPrefix+assetId)){
    assets.add(assetId);nodes.add('asset:'+assetId);
   }
  }
@@ -320,8 +337,10 @@ async function deleteCanvasNodes(req,env,user,id,layout,check){
   const group=nodes.has(node.group)?undefined:node.group;
   const origin=nodes.has(node.generatedFrom)?undefined:node.generatedFrom;
   const media=deletedURLs.has(node.media?.url)?undefined:node.media;
-  if(inputs.length!==node.inputs.length||mentions?.length!==node.mentions?.length||group!==node.group||origin!==node.generatedFrom||media!==node.media){
-   changedLayout[key]=layout[key]={...node,inputs,mentions,group,generatedFrom:origin,media};
+  const generationMask=nodes.has(node.generationMask)?undefined:node.generationMask;
+  const textReferences=node.textReferences?.filter(ref=>!nodes.has(ref.key)&&!deletedURLs.has(ref.media.url));
+  if(inputs.length!==node.inputs.length||mentions?.length!==node.mentions?.length||group!==node.group||origin!==node.generatedFrom||media!==node.media||generationMask!==node.generationMask||textReferences?.length!==node.textReferences?.length){
+   changedLayout[key]=layout[key]={...node,inputs,mentions,group,generatedFrom:origin,media,generationMask,textReferences};
   }
  }
  if(assets.size)statements.push(env.DB.prepare('DELETE FROM canvas_assets WHERE user_id=? AND conversation_id=? AND id IN (SELECT value FROM json_each(?))').bind(user.id,id,JSON.stringify([...assets])));
@@ -370,7 +389,7 @@ async function handleCanvas(req,env,user,id,assetId){
   const fresh=await findBoard();assert(fresh,'画布已移除。',404);
   if(!assetId&&req.method==='DELETE')return deleteCanvasNodes(req,env,user,id,Object.assign(Object.create(null),JSON.parse(fresh.canvas_layout||'{}')),check);
   if(!assetId&&req.method==='PATCH'){
-   const patch=await bodyJSON(req,512*1024);
+   const patch=await bodyJSON(req,2*1024*1024);
    assert(patch&&typeof patch==='object'&&!Array.isArray(patch),'画布格式错误');
    const layout=Object.assign(Object.create(null),JSON.parse(fresh.canvas_layout||'{}'));
    for(const [key,v] of Object.entries(patch)){
@@ -383,10 +402,17 @@ async function handleCanvas(req,env,user,id,assetId){
      const data=v.kind?graphNodeData(v):{};
      if(data.inputs)data.inputs=data.inputs.filter(input=>!layout[input]?.deleted);
      if(data.mentions)data.mentions=data.mentions.filter(mention=>!layout[mention.key]?.deleted);
+     if(data.textReferences)data.textReferences=data.textReferences.filter(ref=>!layout[ref.key]?.deleted);
      for(const field of ['group','generatedFrom'])if(layout[data[field]]?.deleted)delete data[field];
      if(v.videoOwner!=null){
       assert(/^task:[a-f0-9-]{36}$/.test(key)&&/^node:[a-f0-9-]{36}$/.test(v.videoOwner),'视频版本归属无效');
       data.videoOwner=v.videoOwner;
+     }
+     if(v.historyOwner!=null){
+      const ownerPattern=key.startsWith('version:')?/^(?:node|asset):[a-f0-9-]{36}$/:/^(?:node|task):[a-f0-9-]{36}$/;
+      assert(/^(?:task|version):[a-f0-9-]{36}$/.test(key)&&ownerPattern.test(v.historyOwner),'节点版本归属无效');
+      if(key.startsWith('version:'))assert(['text','script','audio'].includes(data.kind)&&v.hidden===true,'历史版本格式无效');
+      data.historyOwner=v.historyOwner;
      }
      layout[key]={x:v.x,y:v.y,w:v.w,hidden:v.hidden===true,...data};
     }
@@ -574,6 +600,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.28.5',date:'2026-12-28',title:'画布节点历史与连线高亮',
+ changes:['图片与文本节点可在版本窗口查看和切换历史结果。批量生成的图片可逐张切换，文字修改和生成结果都可回看。','连线默认保持灰色并更纤细，选中节点时，连入和连出的线显示为主题绿。']
+},{
  version:'2026.12.28.4',date:'2026-12-28',title:'ToAPIs Nano Banana 3 完整图像模式',
  changes:['对话和画布的 ToAPIs Nano Banana 3 支持最高 8K 的普通生图、参考图编辑、透明背景、位图分层、可编辑 SVG 和批量图像超分。','可配置搜索增强、思考强度、参考图解析精细度及输出文件格式，实际可选项随任务模式调整。']
 },{
