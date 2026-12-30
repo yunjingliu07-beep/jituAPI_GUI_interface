@@ -1,8 +1,9 @@
-import {JITU_IMAGE_MODELS,JITU_VIDEO_ACCEPT,JITU_VIDEO_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,PROVIDER_NAMES,applyModel,imageResolutionValue,isNanoBanana3,isNanoBananaVector,jituReferenceFormat,jituVideoModel,jituVideoRatioLabel,nanoBananaResolutions,nanoBananaTask,nanoBananaTasks,toapisModel,toapisModels,videoDurationLabel} from '/providers.js';
+import {JITU_IMAGE_MODELS,JITU_VIDEO_ACCEPT,JITU_VIDEO_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,MAGI_2_5,MAGI_LINK_FIELDS,MAGI_SEED_MAX,MAGI_VIDEO_MODES,PROVIDER_NAMES,applyModel,imageResolutionValue,isNanoBanana3,isNanoBananaVector,jituReferenceFormat,jituVideoModel,jituVideoRatioLabel,magiVideoLinks,magiVideoMediaError,nanoBananaResolutions,nanoBananaTask,nanoBananaTasks,toapisModel,toapisModels,videoDurationLabel,videoRatiosForMode} from '/providers.js';
 import {imageResolutions,imageSizeLabel,requestedSize,resolutionLabel} from '/parameters.js';
 import {mountActivity} from '/activity.js';
 import {checkJituVideoClips,configureJituDuration,jituVideoRequest,jituVideoSeconds,mountJituResolution,mountJituVideoOptions} from '/jitu-video.js';
 import {mountNanoBananaOptions} from '/nano-banana.js';
+import {mountMagiVideoOptions} from '/magi-video.js';
 const paths={keybox:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM14.5 8a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM12 10.5V17m0-3h3m-3 3h2',info:'M12 11v6M12 7h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',panel:'M6.5 4h11a2.5 2.5 0 0 1 2.5 2.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11A2.5 2.5 0 0 1 6.5 4ZM9 4v16',plus:'M12 5v14M5 12h14',search:'M20 20l-5-5M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0',key:'M14 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM10 14l-7 7m3-3 2 2m0-4 2 2',more:'M5 12h.01M12 12h.01M19 12h.01',up:'m7 11 5-5 5 5M12 6v13',chevron:'m8 10 4 4 4-4',ratio:'M6.5 5h11a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9A2.5 2.5 0 0 1 6.5 5ZM8 2v6M2 9h6',image:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM3 16l6-6 6 7 3-3 3 4M15 7h.01',stack:'M5.5 3h13A2.5 2.5 0 0 1 21 5.5v5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 10.5v-5A2.5 2.5 0 0 1 5.5 3ZM3 13v2.5A2.5 2.5 0 0 0 5.5 18h13a2.5 2.5 0 0 0 2.5-2.5V13M3 18v1.5A2.5 2.5 0 0 0 5.5 22h13a2.5 2.5 0 0 0 2.5-2.5V18',check:'m5 12 4 4L19 6',download:'M12 3v12m-5-5 5 5 5-5M4 17v1.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V17',copy:'M10.5 8h8a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5h-8A2.5 2.5 0 0 1 8 18.5v-8A2.5 2.5 0 0 1 10.5 8ZM16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8',refresh:'M20 8a8 8 0 1 0 0 8M20 3v5h-5',edit:'m14 4 6 6M3 21l5-1L21 7l-5-5L3 15Z',close:'m6 6 12 12M6 18 18 6'};
 const icon=(name)=>name==='cat'?'<img class="brand-logo" src="/site-icon.png?v=paw-20261020" alt="">':`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]||paths.image}"/></svg>`;
 function hydrate(root=document){root.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));}hydrate();
@@ -49,8 +50,9 @@ const modelChoices=kind=>[
  ...jituModelChoices(kind).map(id=>modelID('jitu',id)),
  ...toapisModels(kind).map(id=>modelID('toapis',id))
 ];
-const videoInputNames={reference:'普通参考',first:'首帧',both:'首尾帧',last:'尾帧'};
-const videoInputOptions=model=>model==='happywan'?['reference','first','both','last']:['reference','first','both'];
+const videoInputNames={text:'文生视频',reference:'普通参考',first:'首帧',both:'首尾帧',last:'尾帧'};
+const videoInputOptions=model=>model===MAGI_2_5?Object.keys(MAGI_VIDEO_MODES):model==='happywan'?['reference','first','both','last']:['reference','first','both'];
+const videoInputLabel=(model,mode)=>model===MAGI_2_5&&mode==='reference'?'多模态参考':videoInputNames[mode];
 const mediaKind=file=>file.type.split('/')[0];
 const jituVideo=settings=>videoMode(settings)&&settings.videoProvider==='jitu';
 let updateJituRatio;
@@ -560,6 +562,7 @@ function renderSettings(){
  });
  const imageSpec=s.imageProvider==='toapis'?toapisModel(s.model,'image'):null;
  const videoSpec=s.videoProvider==='toapis'?toapisModel(s.videoModel,'video'):null;
+ const magi=video&&s.videoProvider==='toapis'&&s.videoModel===MAGI_2_5;
  const videoParameters=videoSpec||jituVideoModel(s.videoModel);
  const minSeconds=videoParameters?.minSeconds??4,maxSeconds=videoParameters?.maxSeconds??10;
  const standard=jituVideo(s);
@@ -585,20 +588,26 @@ function renderSettings(){
   configureJituDuration($('#jitu-duration'),s,value=>{s.videoSeconds=value;updateSize();});
   mountJituResolution(resolutionControls,s,changes=>Object.assign(s,changes),{disabled:!!current().loadingInputs});
  }else resolutionControls.replaceChildren();
- setSelect('#video-ratio',videoParameters?.ratios||['16:9','9:16'],s.videoRatio,standard?jituVideoRatioLabel:String);
+ const videoRatios=videoRatiosForMode(videoParameters,s.videoInputMode);
+ if(magi&&!videoRatios.includes(s.videoRatio))s.videoRatio='16:9';
+ setSelect('#video-ratio',videoRatios,s.videoRatio,standard?jituVideoRatioLabel:String);
  const advanced=$('#jitu-video-options'),advancedBody=advanced.querySelector('div');
  advanced.hidden=!standard;
  if(standard){
   updateJituRatio=mountJituVideoOptions(advancedBody,s,(key,value)=>{s[key]=value;},{disabled:!!current().loadingInputs});
   advanced.open=advanced.open||s.videoRatio==='custom';
  }else advancedBody.replaceChildren();
+ const magiOptions=$('#magi-video-options');
+ magiOptions.hidden=!magi;
+ if(magi)mountMagiVideoOptions(magiOptions.querySelector('div'),s,changes=>Object.assign(s,changes),{disabled:!!current().loadingInputs});
  setSelect('#video-resolution',videoSpec?.resolutions||[],s.videoResolution);
- setSelect('#video-input-mode',videoInputOptions(s.videoModel),s.videoInputMode,mode=>videoInputNames[mode]);
+ setSelect('#video-input-mode',videoInputOptions(s.videoModel),s.videoInputMode,mode=>videoInputLabel(s.videoModel,mode));
  $('#video-resolution-field').hidden=!videoSpec;
  $('#video-input-mode-field').hidden=!videoSpec;
  $('#video-ratio').disabled=Boolean(videoSpec?.adaptiveFrames&&s.videoInputMode!=='reference');
- $('#video-reference-url').closest('label').hidden=standard||Boolean(videoSpec&&s.videoInputMode!=='reference');
+ $('#video-reference-url').closest('label').hidden=magi||standard||Boolean(videoSpec&&s.videoInputMode!=='reference');
  $('#video-reference-url').value=current().videoURL||'';
+ $('#video-reference-hint').hidden=magi;
  $('#video-reference-hint').textContent=videoSpec
   ?'可上传图片、支持的视频或音频。首尾帧按上传顺序使用。'
   :'用「＋」添加图片、视频、音频或文档，上传合计最多 16 MiB。';
@@ -695,6 +704,7 @@ function updateComposerState(){
  if(!current())return;
  const t=current(),rows=threadTasks(activeId),generating=rows.some(running),uncertain=rows.some(task=>task.status==='unknown'),blocking=generating||!!t.loadingInputs;
  const video=videoMode(t.settings);
+ const magi=video&&t.settings.videoProvider==='toapis'&&t.settings.videoModel===MAGI_2_5;
  const nanoTask=video?'':nanoBananaTask(t.settings),upscale=nanoTask==='upscale';
  const requestLabel=video?'发送视频生成请求':'发送生图请求';
  $('#generate').disabled=blocking;
@@ -705,10 +715,13 @@ function updateComposerState(){
  $('#video-ratio').disabled=!!t.loadingInputs||Boolean(t.settings.videoProvider==='toapis'&&toapisModel(t.settings.videoModel,'video')?.adaptiveFrames&&t.settings.videoInputMode!=='reference');
 
  $('#generate').title=t.loadingInputs?'正在恢复参考图':uncertain?'请先核对或恢复原提交':generating?'本轮完成后即可继续发送':requestLabel;
- for(const id of ['#attach','#mode','#mask-file'])$(id).disabled=!!t.loadingInputs;
+ for(const id of ['#mode','#mask-file'])$(id).disabled=!!t.loadingInputs;
+ $('#attach').disabled=!!t.loadingInputs||magi&&t.settings.videoInputMode==='text';
+ for(const field of $$('#magi-video-options :is(input,select,textarea)'))field.disabled=!!t.loadingInputs;
  for(const field of nanoFields.querySelectorAll('select'))field.disabled=!!t.loadingInputs;
  $('#prompt').hidden=upscale;
  $('#prompt').disabled=upscale;
+ $('#prompt').maxLength=magi?toapisModel(MAGI_2_5,'video').promptLimit*2:10000;
  $('#prompt').required=!upscale&&!(nanoTask==='svg_layering'&&t.settings.mode==='edit'&&t.files.length);
  const hint=t.loadingInputs?'正在恢复原参考图与遮罩…':uncertain?'原提交状态尚未确认，请先核对或恢复原提交，避免重复生成。':generating?'本轮正在生成，可以先写好下一轮需求，完成后直接发送。':t.inputRestoreError||t.editingTaskId&&'正在重新编辑：可修改提示词、添加或移除参考图，再点击发送重新生成。'||(rows.length?'结果会保存在这张画布上。':'');
  $('#composer-hint').hidden=!hint;$('#composer-hint').textContent=hint;
@@ -723,6 +736,10 @@ function referenceProblem(files,settings){
  const video=videoMode(settings);
  const profile=video?settings.videoProvider:settings.imageProvider;
  const spec=profile==='toapis'?toapisModel(video?settings.videoModel:settings.model,video?'video':'image'):null;
+ if(video&&spec&&settings.videoModel===MAGI_2_5){
+  if(settings.videoInputMode==='text'&&files.length)return '文生视频模式不使用参考素材，请移除素材或切换模式。';
+  if(['first','both'].includes(settings.videoInputMode)&&files.some(file=>mediaKind(file)!=='image'))return '首尾帧模式只支持图片。';
+ }
  if(jituVideo(settings)){
   if(files.some(file=>!file.size||!jituReferenceFormat(file)))return '请使用即图支持的图片、视频、音频或文档格式。';
   if(files.reduce((sum,file)=>sum+file.size,0)>JITU_VIDEO_UPLOAD_LIMIT)return '素材上传合计不能超过 16 MiB。较大的素材可填写 HTTPS 直链。';
@@ -813,6 +830,7 @@ function mediaSubmission(id,t,kind,settings,prompt,files,mask=null,referenceURL=
  const video=kind==='video',provider=video?settings.videoProvider:settings.imageProvider;
  const apiProfileId=submissionProfile(provider,video?settings.videoModel:settings.model);
  const spec=provider==='toapis'?toapisModel(video?settings.videoModel:settings.model,kind):null;
+ const magi=video&&spec&&settings.videoModel===MAGI_2_5;
  const promptLimit=(spec||(video?jituVideoModel(settings.videoModel):null))?.promptLimit??10000;
  const nanoTask=video?'':nanoBananaTask(settings);
  if(nanoTask==='upscale'){
@@ -821,7 +839,20 @@ function mediaSubmission(id,t,kind,settings,prompt,files,mask=null,referenceURL=
  }else if((!prompt&&!(nanoTask==='svg_layering'&&files.length))||Array.from(prompt).length>promptLimit)throw Error(`请输入提示词，最多 ${promptLimit} 个字符。`);
  const problem=referenceProblem(files,settings);
  if(problem)throw Error(problem);
- if(video&&spec&&settings.videoInputMode!=='reference'){
+ if(magi){
+  settings={...settings};
+  const mode=settings.videoInputMode;
+  const counts={};
+  for(const [type,field] of Object.entries(MAGI_LINK_FIELDS)){
+   if(mode==='text'||mode!=='reference'&&type!=='image')delete settings[field];
+   counts[type]=files.filter(file=>mediaKind(file)===type).length+magiVideoLinks(settings[field]).length;
+  }
+  const error=magiVideoMediaError(mode,counts);
+  if(error)throw Error(error);
+  if(counts.image>spec.references||counts.video>spec.videoReferences||counts.audio>spec.audioReferences)throw Error('参考素材数量超过当前模型限制。');
+  const seed=settings.magiSeed;
+  if(seed!=null&&seed!==''&&(!/^\d+$/.test(String(seed))||Number(seed)>MAGI_SEED_MAX))throw Error(`随机种子须为 0 至 ${MAGI_SEED_MAX} 的整数。`);
+ }else if(video&&spec&&settings.videoInputMode!=='reference'){
   const expected=settings.videoInputMode==='both'?2:1;
   if(files.length!==expected||files.some(file=>mediaKind(file)!=='image'))throw Error('请按所选首尾帧模式和顺序添加图片。');
  }
@@ -856,7 +887,7 @@ function captureSubmission(){
  if(t.loadingInputs)throw Error('请等待原参考素材恢复完成。');
  const video=videoMode(settings);
  return mediaSubmission(crypto.randomUUID(),t,video?'video':'image',settings,$('#prompt').value.trim(),settings.mode==='text'?[]:[...t.files],
-  settings.mode==='mask'?t.mask:null,video&&settings.videoProvider==='toapis'&&settings.videoInputMode==='reference'?t.videoURL?.trim()||'':'');
+  settings.mode==='mask'?t.mask:null,video&&settings.videoProvider==='toapis'&&settings.videoModel!==MAGI_2_5&&settings.videoInputMode==='reference'?t.videoURL?.trim()||'':'');
 }
 async function submitGeneration(submission){if(!requireKey())return;const t=threads.get(submission.p.conversationId);if(!t)return;if(!submission.apiProfileId&&submission.originalKey!==apiKey){toast('恢复原提交需要重新连接原来的 API 密钥。');return}let local=submission.localId&&tasks.get(submission.localId);if(local&&runtime(local.id).submitting)return;if(!local){const found=[...tasks.values()].find(x=>x.idempotencyKey===submission.id);if(found){submission.localId=found.id;local=found}else{const id='local-'+submission.id;submission.localId=id;local={id,conversationId:t.id,idempotencyKey:submission.id,mode:submission.p.mode,provider:submission.provider,prompt:submission.p.prompt,model:submission.p.model,size:videoMode(submission.p)&&submission.provider==='jitu'?submission.p.aspect_ratio||'auto':submission.p.size,n:submission.p.n,uiSettings:submission.p.input_reference?{...submission.p.uiSettings,videoReferenceURL:submission.p.input_reference}:submission.p.uiSettings,apiProfileId:submission.apiProfileId,createdAt:submission.createdAt,status:'submitting'};tasks.set(id,local)}}
  const token=epoch;runtime(local.id).submitting=true;local.status='submitting';inputSnapshots.set(submission.id,{files:[...submission.files],mask:submission.mask});t.editingTaskId=null;t.inputRestoreError=null;pending.set(submission.id,submission);if(t.title==='未命名'+workspaceItem)t.title=taskDescription(local).slice(0,60);t.updatedAt=Date.now()/1000;if(activeId===t.id){$('#chat-title').textContent=t.title;renderWorkspace();updateComposerState()}renderSidebar();
@@ -976,6 +1007,6 @@ function imageResult(task,index,retry=false){
  }
  return images.get(key);
 }
-const board=isCanvas?(await import('/canvas.js')).mountCanvas({imageResult,applyCanvasDeletion,api,savedReferenceFile,icon,ratioPreview,modelName,current,submitGraphNode,submitGraphText,localTaskTimedOut,requireKey,defaults,modelID,choiceName,modelChoices,splitModel,videoInputOptions,videoInputNames,profileFor,allTasks:()=>[...tasks.values()],threads:()=>[...threads.values()],switchThread,renameConversation,setSidebarOpen,openGuide,reedit:reeditTask,deleteBoard:id=>{menuConversationId=id;$('#menu-delete').click()},download,downloadResultImage,rows:()=>threadTasks(activeId),user:()=>user,ensure:ensureRemoteConversation,requireUser,addFiles,renderFiles,updateComposerState,renderTurn,previewImage,toast,refreshStorage,renderSettings,updateSize}):null;
+const board=isCanvas?(await import('/canvas.js')).mountCanvas({imageResult,applyCanvasDeletion,api,savedReferenceFile,icon,ratioPreview,modelName,current,submitGraphNode,submitGraphText,localTaskTimedOut,requireKey,defaults,modelID,choiceName,modelChoices,splitModel,videoInputOptions,videoInputLabel,profileFor,allTasks:()=>[...tasks.values()],threads:()=>[...threads.values()],switchThread,renameConversation,setSidebarOpen,openGuide,reedit:reeditTask,deleteBoard:id=>{menuConversationId=id;$('#menu-delete').click()},download,downloadResultImage,rows:()=>threadTasks(activeId),user:()=>user,ensure:ensureRemoteConversation,requireUser,addFiles,renderFiles,updateComposerState,renderTurn,previewImage,toast,refreshStorage,renderSettings,updateSize}):null;
 activeId=newThread();render();updateIdentity();renderStorage();try{updateFeed=await api('/api/updates');}catch{}try{authConfig=await api('/api/config');selectAuth(authMode);}catch{$('#auth-service-note').textContent='暂时无法确认邮件服务状态，请稍后重试。';}try{const d=await api('/api/me');user=d.user;updateIdentity();if(user){await loadAPIProfiles();await refreshStorage(false);await loadHistory();if(!hasSeenGuide())openGuide(false)}else if(!hasSeenGuide())openGuide(false)}catch(e){toast(e.message)}
 announcementsReady=true;queueAnnouncements();

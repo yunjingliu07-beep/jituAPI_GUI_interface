@@ -1,4 +1,4 @@
-import {DEFAULT_TEXT_MAX_TOKENS,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,applyModel,isNanoBanana3,isNanoBananaVector,jituVideoModel,jituVideoRatioLabel,nanoBananaResolutions,nanoBananaTask,toapisModel,videoDurationLabel} from './providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,MAGI_2_5,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,applyModel,isNanoBanana3,isNanoBananaVector,jituVideoModel,jituVideoRatioLabel,nanoBananaResolutions,nanoBananaTask,toapisModel,videoDurationLabel,videoRatiosForMode} from './providers.js';
 import {mountGraphNav} from './graph-nav.js';
 import {editAuxNode} from './node-assistant.js';
 import {openMediaTools} from './media-tools.js';
@@ -6,6 +6,7 @@ import {mountPrompt} from './prompt-editor.js';
 import {imageResolutions,resolutionLabel} from './parameters.js';
 import {configureJituDuration,mountJituResolution,mountJituVideoOptions} from './jitu-video.js';
 import {mountNanoBananaOptions} from './nano-banana.js';
+import {mountMagiVideoOptions} from './magi-video.js';
 
 const labels={text:'文本',image:'图片',video:'视频',audio:'音频',file:'文档',script:'脚本',group:'分组'};
 const creatableKinds=['text','image','video'];
@@ -244,6 +245,7 @@ export function mountGraph(h){
   const provider=text?'toapis':video?settings.videoProvider:settings.imageProvider;
   const modelID=text?settings.textModel:video?settings.videoModel:settings.model;
   const model=provider==='toapis'?toapisModel(modelID,kind):null;
+  const magi=video&&model&&modelID===MAGI_2_5;
   const jituVideo=video&&provider==='jitu';
   const panel=el('section','graph-editor');drawer=panel;
   panel.setAttribute('aria-label','生成编辑器');
@@ -335,6 +337,7 @@ export function mountGraph(h){
   const promptField=text?'generationPrompt':'prompt';
   const draft=mountPrompt(prompt,{
    value:n[promptField]||'',mentions:n.mentions||[],
+   maxLength:magi?model.promptLimit*2:10000,
    placeholder:text?'输入提示词，可用 @ 引用参考图…':(video?'描述画面如何运动':'描述想生成的画面')+'，输入 @ 引用参考图…',
    resolveImage:src=>{const item=referenceImage(key,src);return item?.preview||item?.url;},
    onChange:()=>savePrompt()
@@ -425,7 +428,7 @@ export function mountGraph(h){
     app.toast('此提示词引用的素材已达上限。');return;
    }
    if(!draft.replace(selection.start,selection.end,item.name,{key:item.key,name:item.name})){
-    app.toast('提示词最多 10000 个字符。');return;
+    app.toast(`提示词最多 ${magi?model.promptLimit:10000} 个字符。`);return;
    }
    savePrompt();
   }
@@ -461,7 +464,9 @@ export function mountGraph(h){
      icon:isRatio?(value==='custom'?app.icon('ratio'):app.ratioPreview({ratio:value})):null,
      apply:()=>{
       if(name==='sourceModel'){changeEditorModel(key,kind,value);return;}
-      settings[name]=value;setSettings(key,{[name]:value});update();
+      const changes={[name]:value};
+      if(name==='videoInputMode'&&magi&&!videoRatiosForMode(model,value).includes(settings.videoRatio))changes.videoRatio='16:9';
+      Object.assign(settings,changes);setSettings(key,changes);update();
       if(name==='ratio')ratio.hidden=value!=='custom';
       if(name==='videoRatio')updateAdvancedRatio(value);
       if(name==='videoInputMode'){close();active=key;editor(key,false);}
@@ -517,13 +522,13 @@ export function mountGraph(h){
    }
    const adaptive=model?.adaptiveFrames&&settings.videoInputMode!=='reference';
    if(adaptive)controls.append(el('span','graph-provider-note','自适应比例'));
-   else parameter('videoRatio','比例',videoSpec?.ratios||['16:9','9:16'],jituVideo?jituVideoRatioLabel:String);
+   else parameter('videoRatio','比例',videoRatiosForMode(videoSpec,settings.videoInputMode),jituVideo?jituVideoRatioLabel:String);
    const min=videoSpec?.minSeconds??4,max=videoSpec?.maxSeconds??10;
    const durations=Array.from({length:max-min+1},(_,i)=>i+min);
    if(!jituVideo)parameter('videoSeconds','时长',durations,videoDurationLabel);
    if(model){
     parameter('videoResolution','清晰度',model.resolutions);
-    parameter('videoInputMode','参考方式',app.videoInputOptions(modelID),mode=>app.videoInputNames[mode]);
+    parameter('videoInputMode','参考方式',app.videoInputOptions(modelID),mode=>app.videoInputLabel(modelID,mode));
    }
   }else if(!text){
    if(nanoTask==='upscale')controls.append(el('span','graph-provider-note','保持原图比例'));
@@ -553,9 +558,17 @@ export function mountGraph(h){
    updateAdvancedRatio=ratio=>{setCustomRatio(ratio);if(ratio==='custom')advanced.open=true;};
    panel.append(advanced);
   }
+  if(magi){
+   const advanced=el('details','magi-video-options'),fields=el('div');
+   advanced.append(el('summary','','MAGI-2.5 设置'),fields);
+   mountMagiVideoOptions(fields,settings,changes=>{
+    Object.assign(settings,changes);setSettings(key,changes);
+   },{disabled:busy.has(key)});
+   panel.append(advanced);
+  }
   const profile=app.profileFor(provider);
   if(profile)panel.append(el('div','graph-provider-note','使用 '+profile.name));
-  if(video&&model&&settings.videoInputMode!=='reference'){
+  if(video&&model&&!['text','reference'].includes(settings.videoInputMode)){
    panel.append(el('div','graph-provider-note','按画布参考图的顺序读取首尾帧。'));
   }
   const mask=el('input');mask.type='file';mask.accept='image/png';mask.hidden=true;

@@ -54,9 +54,10 @@
 .node article.graph-task{padding:4px 0;font-size:13px;color:#4d6154}
 .graph-tag{max-width:70px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:3px 5px;border-radius:4px;color:#335542;background:#dcece0}
 .node[data-graph-kind=group]{background:#edf5e7;border-color:#8fae87}
+#studio{--graph-selected-stroke:3px;--graph-selected-color:#315c46}
 .graph-lines{position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none}
 .graph-lines path{fill:none;stroke:#cbd1ce;stroke-width:2.4}
-.graph-lines path.lit{stroke:#315c46;stroke-width:2.85}
+.graph-lines path.lit{stroke:var(--graph-selected-color);stroke-width:var(--graph-selected-stroke)}
 .node .graph-port{position:absolute;z-index:3;top:50%;transform:translateY(-50%);border-radius:50%;background:#fff;border:1px solid #6b9e80;color:#2e674d;display:grid;place-items:center;touch-action:none}
 .node .graph-port.out{right:-12px;width:24px;height:24px;padding:0;cursor:crosshair}
 .node .graph-port.out svg{display:block;width:16px;height:16px}
@@ -71,7 +72,7 @@
 .graph-media-icon .icon{width:16px;height:16px}
 .graph-media-node .graph-body{min-height:0;padding:0}
 .graph-media-preview{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;aspect-ratio:16/9;border:1px solid #d4dfd6;border-radius:16px;background:#f9fbf8;color:#51645a}
-.graph-media-node.selected .graph-media-preview{border-color:#6b9e80}
+.graph-media-node.selected .graph-media-preview{border:var(--graph-selected-stroke) solid var(--graph-selected-color)}
 .graph-media-symbol{display:grid;color:#789685}
 .graph-media-symbol .icon{width:38px;height:38px}
 .graph-media-label,.graph-media-preview .graph-state{margin:0;padding:0 12px;text-align:center}

@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHandler,sha} from '../worker/core.js';
 import {localDB} from '../scripts/d1-local.mjs';
-import {NANO_BANANA_3,TOAPIS_MODELS,toapisModels} from '../public/providers.js';
+import {MAGI_2_5,NANO_BANANA_3,TOAPIS_MODELS,toapisModels} from '../public/providers.js';
 import {mockBucket,PNG} from './fixtures.mjs';
 
 const origin='https://studio.example';
@@ -288,6 +288,64 @@ test('ToAPIs submits all media models and routes original task queries and downl
   assert.equal(await download.text(),'clip');
  }
  assert.equal(posts.length,toapisModels('image').length+toapisModels('video').length);
+});
+
+test('MAGI-2.5 sends flat fields for each explicit mode and rejects invalid combinations before uploading',async t=>{
+ const posts=[],uploads=[],host='https://media.example.com';
+ const {save,request}=await setup(t,(url,options)=>{
+  assert.equal(options.headers.Authorization,'Bearer '+key);
+  if(url===toapis+'/v1/uploads/images'){
+   const name=options.body.get('file').name;
+   uploads.push(name);
+   return Response.json({data:{url:host+'/'+name}});
+  }
+  assert.equal(url,toapis+'/v1/videos/generations');
+  posts.push(JSON.parse(options.body));
+  return Response.json({id:'magi-'+posts.length,object:'generation.task',status:'queued'});
+ });
+ const profileId=await save('toapis');
+ const submit=async (body,status=202)=>{
+  const mark=crypto.randomUUID();
+  const response=await request('/api/tasks/videos',{body,profileId,mark,provider:'toapis'});
+  const result=await response.json();
+  assert.equal(response.status,status,JSON.stringify(result));
+  if(status===202)assert.equal(posts.at(-1).client_business_id,mark);
+  return result;
+ };
+ const base={model:MAGI_2_5,prompt:'  测试视频  '};
+ const payload=()=>{const {client_business_id,...fields}=posts.at(-1);return fields;};
+ const defaults={model:MAGI_2_5,prompt:'测试视频',duration:5,aspect_ratio:'16:9',resolution:'1080p',generate_audio:true};
+ await submit({...base,uiSettings:{magiSeed:'0'}});
+ assert.deepEqual(payload(),{...defaults,video_generation_mode:'text_to_video',seed:0});
+
+ function frames(mode,extras={}){
+  const form=new FormData();
+  form.set('model',MAGI_2_5);form.set('prompt',base.prompt);form.set('seconds','30');
+  form.set('uiSettings',JSON.stringify({videoInputMode:mode,magiGenerateAudio:false,...extras}));
+  form.append('image',new File([PNG],'first.png',{type:'image/png'}));
+  return form;
+ }
+ await submit(frames('first'));
+ assert.deepEqual(payload(),{...defaults,duration:30,generate_audio:false,video_generation_mode:'first_frame_image_to_video',image_urls:[host+'/first.png']});
+ await submit(frames('both',{magiImageLinks:host+'/last.png'}));
+ assert.deepEqual(payload(),{...defaults,duration:30,generate_audio:false,video_generation_mode:'first_frame_image_to_video',image_urls:[host+'/first.png'],last_frame_url:host+'/last.png'});
+
+ const reference={videoInputMode:'reference',magiImageLinks:host+'/scene.webp',magiVideoLinks:host+'/motion.mp4',magiAudioLinks:host+'/voice.wav'};
+ await submit({...base,seconds:'4',aspect_ratio:'21:9',uiSettings:reference});
+ assert.deepEqual(payload(),{...defaults,duration:4,aspect_ratio:'21:9',video_generation_mode:'reference_to_video',image_urls:[reference.magiImageLinks],video_urls:[reference.magiVideoLinks],audio_urls:[reference.magiAudioLinks]});
+ const longPrompt='🎞'.repeat(15000);
+ await submit({...base,prompt:` ${longPrompt} `});
+ assert.equal(payload().prompt,longPrompt);
+
+ for(const invalid of [
+  frames('text'),frames('both'),frames('first',{videoRatio:'21:9'}),frames('first',{magiAudioLinks:reference.magiAudioLinks}),
+  {...base,prompt:' ',uiSettings:reference},{...base,prompt:longPrompt+'x'},
+  {...base,uiSettings:{videoInputMode:'reference'}},{...base,uiSettings:{...reference,magiImageLinks:'http://127.0.0.1/image.png'}},
+  {...base,uiSettings:{...reference,magiVideoLinks:Array(11).fill(reference.magiVideoLinks).join('\n')}},
+  {...base,uiSettings:{magiSeed:-1}},{...base,uiSettings:{magiSeed:2147483648}},{...base,seconds:'31'},{...base,uiSettings:{videoResolution:'720p'}}
+ ])await submit(invalid,400);
+ assert.equal(posts.length,5);
+ assert.deepEqual(uploads,['first.png','first.png']);
 });
 
 test('ToAPIs Muse Video 2 sends ordered references and keyframes using its own request fields',async t=>{

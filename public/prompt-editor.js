@@ -1,4 +1,3 @@
-const limit=10000;
 const isBlock=node=>['DIV','P'].includes(node.nodeName);
 
 function contents(root,keepLastBreak=false){
@@ -36,7 +35,7 @@ function referenceRanges(value,mentions){
  return ranges.sort((a,b)=>a.start-b.start).filter((range,index,all)=>index===0||range.start>=all[index-1].start+all[index-1].name.length);
 }
 
-export function mountPrompt(input,{value,mentions,placeholder,resolveImage,onChange}){
+export function mountPrompt(input,{value,mentions,placeholder,resolveImage,onChange,maxLength:limit=10000}){
  input.contentEditable='true';
  input.setAttribute('role','textbox');input.setAttribute('aria-multiline','true');
  input.setAttribute('aria-placeholder',placeholder);input.dataset.placeholder=placeholder;

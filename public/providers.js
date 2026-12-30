@@ -82,6 +82,18 @@ export const TEXT_NODE_CONTENT_LIMIT = 100000;
 export const TEXT_IMAGE_LIMIT = 16;
 const claudeText = {kind:'text',temperatureMax:1,tokenParameter:'max_tokens'};
 export const NANO_BANANA_3 = 'gemini-nano-banana-3';
+export const MAGI_2_5 = 'magi-2.5';
+export const MAGI_SEED_MAX = 2147483647;
+export const MAGI_LINK_LIMIT = 32768;
+export const MAGI_LINK_FIELDS = {image:'magiImageLinks',video:'magiVideoLinks',audio:'magiAudioLinks'};
+export const MAGI_VIDEO_MODES = {text:'text_to_video',first:'first_frame_image_to_video',both:'first_frame_image_to_video',reference:'reference_to_video'};
+export function magiVideoMediaError(mode,{image,video,audio}) {
+ if(mode==='text'&&(image||video||audio))return '文生视频模式不使用参考素材，请移除素材或切换模式。';
+ if(mode==='reference'&&!image&&!video&&!audio)return '多模态参考模式至少需要一项参考素材。';
+ if((mode==='first'||mode==='both')&&(image!==(mode==='both'?2:1)||video||audio))return '请按所选首尾帧模式和顺序添加图片。';
+ return null;
+}
+export const magiVideoLinks = value => (value||'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
 export const nanoBananaTasks = {'':'普通生图',layer:'位图分层',svg_layering:'可编辑分层 SVG',upscale:'批量超分'};
 const nanoBananaSettings = {
  bananaBackground:{auto:'自动',transparent:'透明',opaque:'不透明'},
@@ -125,6 +137,8 @@ export const TOAPIS_MODELS = {
  'gemini-nano-banana-2.1':{...bananaImage,label:'Gemini Nano Banana 2.1'},
  'seedance-2-5-flash':{...video,label:'Seedance 2.5 Flash',minSeconds:4,maxSeconds:30,adaptiveFrames:true},
  'magi-2':{...video,label:'MAGI-2',minSeconds:4,maxSeconds:30,ratios:videoRatios,resolutions:['1080p']},
+ [MAGI_2_5]:{...video,label:'MAGI-2.5',minSeconds:4,maxSeconds:30,defaultSeconds:5,promptLimit:15000,
+  ratios:videoRatios,frameRatios:videoRatios.filter(ratio=>ratio!=='21:9'),resolutions:['1080p'],references:50,videoReferences:10,audioReferences:10},
  'seedance-2-mini':{...video,label:'Seedance 2 Mini',minSeconds:4,maxSeconds:15,references:9,videoReferences:3,audioReferences:3},
  'muse-video-2':{...video,label:'Muse Video 2',minSeconds:4,maxSeconds:30,ratios:[...videoRatios,'3:2','2:3'],resolutions:['720p'],references:20},
  'happywan':{...video,label:'HappyWan',minSeconds:2,maxSeconds:45,resolutions:['480p','720p','1080p'],references:50,videoReferences:10,audioReferences:10,defaultResolution:'1080p'}
@@ -136,6 +150,7 @@ export function toapisModel(id,kind) {
 export function toapisModels(kind) {
  return Object.keys(TOAPIS_MODELS).filter(id=>toapisModel(id,kind));
 }
+export const videoRatiosForMode = (spec,mode) => (mode==='first'||mode==='both'?spec?.frameRatios:null)||spec?.ratios||['16:9','9:16'];
 export const imageResolutionValue = value => `${Number(value)/1024}K`;
 export function applyModel(settings,kind,provider,id) {
  const model=provider==='toapis'?toapisModel(id,kind):null;
@@ -145,12 +160,14 @@ export function applyModel(settings,kind,provider,id) {
  };
  if(kind==='video'){
   const spec=model||jituVideoModel(id);
+  const enteringMagi=model&&id===MAGI_2_5&&(settings.videoProvider!==provider||settings.videoModel!==id);
+  const mode=enteringMagi?'text':model?settings.videoInputMode||'reference':'reference';
   return {
    videoProvider:provider,videoModel:id,
-   videoRatio:spec?.ratios.includes(settings.videoRatio)?settings.videoRatio:'16:9',
-   videoSeconds:!model&&Number(settings.videoSeconds)===0?0:Math.max(spec?.minSeconds??4,Math.min(spec?.maxSeconds??10,Number(settings.videoSeconds)||4)),
+   videoRatio:videoRatiosForMode(spec,mode).includes(settings.videoRatio)?settings.videoRatio:'16:9',
+   videoSeconds:enteringMagi?model.defaultSeconds:!model&&Number(settings.videoSeconds)===0?0:Math.max(spec?.minSeconds??4,Math.min(spec?.maxSeconds??10,Number(settings.videoSeconds)||spec?.defaultSeconds||4)),
    videoResolution:model?.resolutions.includes(settings.videoResolution)?settings.videoResolution:model?.defaultResolution||model?.resolutions.at(-1)||'720p',
-   videoInputMode:model?settings.videoInputMode||'reference':'reference'
+   videoInputMode:mode
   };
  }
  const resolutions=provider==='toapis'&&id===NANO_BANANA_3?nanoBananaResolutions(settings.bananaTask):model?.resolutions;

@@ -1,4 +1,4 @@
-import {DEFAULT_TEXT_MAX_TOKENS,JITU_IMAGE_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,NANO_BANANA_3,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,jituReferenceFormat,jituVideoDelivery,jituVideoModel,nanoBananaOptions,nanoBananaResolutions,nanoBananaTasks,toapisModel} from '../public/providers.js';
+import {DEFAULT_TEXT_MAX_TOKENS,JITU_IMAGE_MODELS,JITU_VIDEO_REFERENCE_FIELDS,JITU_VIDEO_UPLOAD_LIMIT,MAGI_2_5,MAGI_LINK_FIELDS,MAGI_LINK_LIMIT,MAGI_SEED_MAX,MAGI_VIDEO_MODES,NANO_BANANA_3,TEXT_IMAGE_LIMIT,TEXT_NODE_CONTENT_LIMIT,imageResolutionValue,jituReferenceFormat,jituVideoDelivery,jituVideoModel,magiVideoLinks,magiVideoMediaError,nanoBananaOptions,nanoBananaResolutions,nanoBananaTasks,toapisModel,videoRatiosForMode} from '../public/providers.js';
 const TOAPIS = 'https://api.toapis.cn';
 const UPSTREAM = 'https://www.jituapi.cn';
 const TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -137,7 +137,8 @@ const mediaPath=/^\/api\/(?:canvas\/[a-f0-9-]{36}\/[a-f0-9-]{36}|tasks\/[a-f0-9-
 function graphNodeData(value){
  const kinds=['image','text','video','audio','file','script','group'];
  assert(kinds.includes(value.kind)&&typeof value.title==='string'&&value.title.length<=180,'节点类型或名称无效');
- assert(typeof value.prompt==='string'&&value.prompt.length<=(value.kind==='text'?TEXT_NODE_CONTENT_LIMIT:10000),'节点文字过长');
+ const promptLimit=value.kind==='text'?TEXT_NODE_CONTENT_LIMIT:value.kind==='video'?toapisModel(MAGI_2_5,'video').promptLimit*2:10000;
+ assert(typeof value.prompt==='string'&&value.prompt.length<=promptLimit,'节点文字过长');
  const links=value.inputs||[];
  assert(Array.isArray(links)&&links.length<=80&&links.every(key=>typeof key==='string'&&graphKey.test(key)),'节点连接无效');
  const data={kind:value.kind,title:value.title,prompt:value.prompt,inputs:[...new Set(links)]};
@@ -600,6 +601,9 @@ async function accountStorageLimit(env,user) {
  return state?.limit_bytes||USER_STORAGE_LIMIT;
 }
 export const RELEASES = [{
+ version:'2026.12.30.1',date:'2026-12-30',title:'新增 ToAPIs MAGI-2.5',
+ changes:['聊天和画布支持 MAGI-2.5 文生视频、首尾帧和图片／视频／音频多模态参考，可生成 4–30 秒的 1080p 视频并选择同步声音。','选中媒体节点时，预览边框和高亮连线使用相同的颜色与粗细。']
+},{
  version:'2026.12.28.5',date:'2026-12-28',title:'画布节点历史与连线高亮',
  changes:['图片与文本节点可在版本窗口查看和切换历史结果。批量生成的图片可逐张切换，文字修改和生成结果都可回看。','连线默认保持灰色并更纤细，选中节点时，连入和连出的线显示为主题绿。']
 },{
@@ -892,6 +896,19 @@ function cleanSettings(raw) {
    if(raw[key]==null)continue;
    assert(typeof raw[key]==='string'&&raw[key].length<=limit,'视频设置内容过长或格式不正确。');
    settings[key]=raw[key];
+  }
+  for(const key of Object.values(MAGI_LINK_FIELDS)){
+   if(raw[key]==null)continue;
+   assert(typeof raw[key]==='string'&&raw[key].length<=MAGI_LINK_LIMIT,'MAGI-2.5 素材链接内容过长或格式不正确。');
+   settings[key]=raw[key];
+  }
+  if(raw.magiGenerateAudio!=null){
+   assert(typeof raw.magiGenerateAudio==='boolean','同步声音设置格式不正确。');
+   settings.magiGenerateAudio=raw.magiGenerateAudio;
+  }
+  if(raw.magiSeed!=null){
+   assert(['string','number'].includes(typeof raw.magiSeed)&&String(raw.magiSeed).length<=10,'随机种子格式不正确。');
+   settings.magiSeed=raw.magiSeed;
   }
   if(raw.textTemperature!=null){
    assert(Number.isFinite(raw.textTemperature)&&raw.textTemperature>=0&&raw.textTemperature<=2,'温度须在 0–2 之间。');
@@ -1199,10 +1216,11 @@ async function readToapisInput(req,video){
    if(e instanceof AppError)throw e;
    throw new AppError('素材或创作设置无法读取，请重新选择。');
   }
- }else input=await bodyJSON(req,65536);
+ }else input=await bodyJSON(req,video?256*1024:65536);
  const model=toapisModel(input?.model,video?'video':'image');
  assert(model,'请选择支持的 ToAPIs 模型。');
  const nano=input.model===NANO_BANANA_3;
+ const magi=input.model===MAGI_2_5;
  const {prompt,conversationId}=input;
  const settings=input.uiSettings||{};
  cleanSettings(settings);
@@ -1214,20 +1232,42 @@ async function readToapisInput(req,video){
  const upscale=nanoTask==='upscale';
  const text=prompt??'';
  const optionalPrompt=nanoTask==='svg_layering'&&files.image.length>0;
- assert(typeof text==='string'&&Array.from(text).length<=(model.promptLimit||10000)&&
+ assert(typeof text==='string'&&Array.from(magi?text.trim():text).length<=(model.promptLimit||10000)&&
   (upscale?!text.trim():text.trim()||optionalPrompt),upscale?'批量超分无需填写提示词。':'请填写符合当前模型长度限制的提示词。');
  assert(!form?.has('mask')&&input.mode!=='mask','所选 ToAPIs 模型未开放遮罩编辑。');
- const ratio=video?(input.aspect_ratio??settings.videoRatio):upscale?'auto':(settings.ratio??input.size);
+ const ratio=video?(input.aspect_ratio??settings.videoRatio??(magi?'16:9':undefined)):upscale?'auto':(settings.ratio??input.size);
  assert(model.ratios.includes(ratio),'请选择当前模型支持的宽高比。');
  const parameters={model:input.model,...(upscale||!text.trim()?{}:{prompt:text.trim()})};
+ let magiLinks;
  if(video){
-  const seconds=Number(input.seconds),resolution=settings.videoResolution||model.defaultResolution||model.resolutions.at(-1);
-  const mode=settings.videoInputMode||'reference';
+  const seconds=Number(input.seconds??model.defaultSeconds),resolution=(magi?settings.videoResolution:settings.videoResolution||undefined)??model.defaultResolution??model.resolutions.at(-1);
+  const mode=magi?settings.videoInputMode??'text':settings.videoInputMode||'reference';
   assert(Number.isInteger(seconds)&&seconds>=model.minSeconds&&seconds<=model.maxSeconds,'请选择当前视频模型支持的时长。');
   assert(model.resolutions.includes(resolution),'请选择当前视频模型支持的分辨率。');
-  assert(['reference','first','both','last'].includes(mode)&&(mode!=='last'||input.model==='happywan'),'请选择当前视频模型支持的参考方式。');
-  if(mode!=='reference'){
-   assert(files.image.length===(mode==='both'?2:1)&&!files.video.length&&!files.audio.length&&!input.input_reference,'请按首尾帧顺序添加所需图片。');
+  if(magi){
+   assert(Object.hasOwn(MAGI_VIDEO_MODES,mode),'请选择 MAGI-2.5 的生成模式。');
+   assert(videoRatiosForMode(model,mode).includes(ratio),'首尾帧模式不支持 21:9。');
+   assert(!input.input_reference,'请在 MAGI-2.5 设置中填写素材链接。');
+   magiLinks=Object.fromEntries(Object.entries(MAGI_LINK_FIELDS).map(([kind,field])=>[kind,magiVideoLinks(settings[field])]));
+   const counts=Object.fromEntries(Object.keys(magiLinks).map(kind=>[kind,files[kind].length+magiLinks[kind].length]));
+   const problem=magiVideoMediaError(mode,counts);
+   assert(!problem,problem);
+   assert(counts.image<=model.references&&counts.video<=model.videoReferences&&counts.audio<=model.audioReferences,'参考素材数量超过模型限制。');
+   for(const kind of Object.keys(magiLinks))magiLinks[kind]=magiLinks[kind].map(link=>{
+    try{return safeImageURL(link).href;}catch{throw new AppError('素材链接必须是公网可访问的 HTTP(S) 地址。');}
+   });
+   const seed=settings.magiSeed;
+   if(seed!=null&&seed!==''){
+    assert(/^\d+$/.test(String(seed))&&Number(seed)<=MAGI_SEED_MAX,`随机种子须为 0 至 ${MAGI_SEED_MAX} 的整数。`);
+    parameters.seed=settings.magiSeed=Number(seed);
+   }
+   parameters.generate_audio=settings.magiGenerateAudio??true;
+   parameters.video_generation_mode=MAGI_VIDEO_MODES[mode];
+  }else{
+   assert(['reference','first','both','last'].includes(mode)&&(mode!=='last'||input.model==='happywan'),'请选择当前视频模型支持的参考方式。');
+   if(mode!=='reference'){
+    assert(files.image.length===(mode==='both'?2:1)&&!files.video.length&&!files.audio.length&&!input.input_reference,'请按首尾帧顺序添加所需图片。');
+   }
   }
   Object.assign(parameters,{duration:seconds,resolution,[input.model==='happywan'?'ratio':'aspect_ratio']:model.adaptiveFrames&&mode!=='reference'?'adaptive':ratio});
   Object.assign(settings,{videoProvider:'toapis',videoModel:input.model,videoRatio:ratio,videoSeconds:seconds,videoResolution:resolution,videoInputMode:mode,mode:'video'});
@@ -1285,8 +1325,8 @@ async function readToapisInput(req,video){
  return {
   p:{mode:video?'video':input.mode,model:input.model,prompt:text.trim(),size:ratio,n:1},
   conversationId,uiSettings,taskSettings:referenceURL?JSON.stringify({...JSON.parse(uiSettings),videoReferenceURL:referenceURL}):uiSettings,
-  parameters,referenceURL,referenceInputs,
-  fingerprints:[parameters,settings.videoInputMode,referenceURL,...referenceInputs.map(({kind,hash})=>[kind,hash])]
+  parameters,referenceURL,referenceInputs,magiLinks,
+  fingerprints:[parameters,settings.videoInputMode,referenceURL,...(magiLinks?[magiLinks]:[]),...referenceInputs.map(({kind,hash})=>[kind,hash])]
  };
 }
 const toapisTaskPath=(task,id)=>task.model==='midjourney'?'/v1/midjourney/'+encodeURIComponent(id):
@@ -1301,6 +1341,7 @@ async function uploadToapisReferences(key,input,deadline){
   media[kind].push(safeImageURL(result.data.url).href);
  }
  if(input.referenceURL)media.image.push(input.referenceURL);
+ if(input.magiLinks)for(const kind of Object.keys(media))media[kind].push(...input.magiLinks[kind]);
  return media;
 }
 function toapisPayload(input,media,idem){
@@ -1320,8 +1361,8 @@ function toapisPayload(input,media,idem){
   }else if(media.image.length)payload.image_urls=media.image;
   if(media.video.length)payload.video_urls=media.video;
   if(media.audio.length)payload.audio_urls=media.audio;
- }else if(model==='magi-2'){
-  payload.video_generation_mode=frames?'first_frame_image_to_video':Object.values(media).some(list=>list.length)?'reference_to_video':'text_to_video';
+ }else if(model==='magi-2'||model===MAGI_2_5){
+  if(model==='magi-2')payload.video_generation_mode=frames?'first_frame_image_to_video':Object.values(media).some(list=>list.length)?'reference_to_video':'text_to_video';
   if(media.image.length)payload.image_urls=frames?media.image.slice(0,1):media.image;
   if(videoInputMode==='both')payload.last_frame_url=media.image[1];
   if(media.video.length)payload.video_urls=media.video;
